@@ -26,6 +26,32 @@ from bs4 import BeautifulSoup
 import httpx
 
 from collectors.base import MediaType, PlatformType, UnifiedPost, UnifiedProfile
+from collectors.deep_osint import (
+    aggregate_web_intelligence,
+    enrich_identity_deep,
+    lookup_brazil_public_records,
+    recon_domain_and_ip_deep,
+)
+from collectors.entity_intel import (
+    check_pwned_password_kanonymity,
+    decode_jwt_token,
+    enrich_email_passive,
+    enrich_phone_global,
+    inspect_http_security,
+    is_safe_url_strict,
+    lookup_asn_or_cidr,
+    lookup_cep_br,
+    lookup_coordinates,
+    lookup_crypto_wallet,
+    lookup_cve_intel,
+    lookup_data_breaches_deep,
+    lookup_file_hash_intel,
+    lookup_global_rdap,
+    lookup_ip_geo_asn,
+    lookup_mac_address,
+    resolve_full_dns,
+    validate_cpf,
+)
 
 logger = logging.getLogger("argos_osint.collectors")
 
@@ -35,25 +61,7 @@ FORBIDDEN_HOSTNAMES = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
 
 def is_safe_url(url: str) -> bool:
     """Valida se uma URL é segura contra SSRF (OWASP A10)."""
-    try:
-        parsed = urllib.parse.urlparse(url)
-        if parsed.scheme not in ("http", "https"):
-            return False
-
-        hostname = (parsed.hostname or "").lower().strip()
-        if not hostname or hostname in FORBIDDEN_HOSTNAMES:
-            return False
-
-        try:
-            ip = ipaddress.ip_address(hostname)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-                return False
-        except ValueError:
-            pass
-
-        return True
-    except Exception:
-        return False
+    return is_safe_url_strict(url, resolve_dns=False)
 
 
 # Expressões Regulares para Reconhecimento de Links em Bios e Páginas Web
@@ -144,6 +152,43 @@ ARGOS_USERNAME_TARGETS: list[dict[str, Any]] = [
     {"platform": "vakinha", "name": "Vakinha", "url": "https://www.vakinha.com.br/vaquinha/{username}", "category": "regional"},
     {"platform": "slideshare", "name": "SlideShare", "url": "https://www.slideshare.net/{username}", "category": "business"},
     {"platform": "telegram", "name": "Telegram", "url": "https://t.me/{username}", "category": "messaging"},
+
+    # Expansão Sherlock / Maigret Signatures (+45 Plataformas Globais & BR)
+    {"platform": "bitbucket", "name": "Bitbucket", "url": "https://bitbucket.org/{username}/", "category": "tech"},
+    {"platform": "codeberg", "name": "Codeberg", "url": "https://codeberg.org/{username}", "category": "tech"},
+    {"platform": "crates", "name": "Crates.io (Rust)", "url": "https://crates.io/users/{username}", "category": "tech"},
+    {"platform": "rubygems", "name": "RubyGems", "url": "https://rubygems.org/profiles/{username}", "category": "tech"},
+    {"platform": "packagist", "name": "Packagist (PHP)", "url": "https://packagist.org/users/{username}/", "category": "tech"},
+    {"platform": "sourceforge", "name": "SourceForge", "url": "https://sourceforge.net/u/{username}/profile/", "category": "tech"},
+    {"platform": "launchpad", "name": "Ubuntu Launchpad", "url": "https://launchpad.net/~{username}", "category": "tech"},
+    {"platform": "pastebin", "name": "Pastebin", "url": "https://pastebin.com/u/{username}", "category": "tech"},
+    {"platform": "gravatar", "name": "Gravatar", "url": "https://en.gravatar.com/{username}", "category": "tech"},
+    {"platform": "hackerone", "name": "HackerOne", "url": "https://hackerone.com/{username}", "category": "security"},
+    {"platform": "bugcrowd", "name": "Bugcrowd", "url": "https://bugcrowd.com/{username}", "category": "security"},
+    {"platform": "tryhackme", "name": "TryHackMe", "url": "https://tryhackme.com/p/{username}", "category": "security"},
+    {"platform": "tabnews", "name": "TabNews (BR)", "url": "https://www.tabnews.com.br/{username}", "category": "tech"},
+    {"platform": "mastodon", "name": "Mastodon.social", "url": "https://mastodon.social/@{username}", "category": "social"},
+    {"platform": "minds", "name": "Minds", "url": "https://www.minds.com/{username}/", "category": "social"},
+    {"platform": "goodreads", "name": "Goodreads", "url": "https://www.goodreads.com/{username}", "category": "social"},
+    {"platform": "skoob", "name": "Skoob (BR)", "url": "https://www.skoob.com.br/share/user/{username}", "category": "regional"},
+    {"platform": "strava", "name": "Strava", "url": "https://www.strava.com/athletes/{username}", "category": "social"},
+    {"platform": "lichess", "name": "Lichess", "url": "https://lichess.org/@/{username}", "category": "gaming"},
+    {"platform": "itchio", "name": "itch.io", "url": "https://{username}.itch.io", "category": "gaming"},
+    {"platform": "speedrun", "name": "Speedrun.com", "url": "https://www.speedrun.com/users/{username}", "category": "gaming"},
+    {"platform": "vimeo", "name": "Vimeo", "url": "https://vimeo.com/{username}", "category": "streaming"},
+    {"platform": "dailymotion", "name": "Dailymotion", "url": "https://www.dailymotion.com/{username}", "category": "streaming"},
+    {"platform": "mixcloud", "name": "Mixcloud", "url": "https://www.mixcloud.com/{username}/", "category": "audio"},
+    {"platform": "palcomp3", "name": "Palco MP3 (BR)", "url": "https://www.palcomp3.com.br/{username}/", "category": "regional"},
+    {"platform": "unsplash", "name": "Unsplash", "url": "https://unsplash.com/@{username}", "category": "design"},
+    {"platform": "pexels", "name": "Pexels", "url": "https://www.pexels.com/@{username}/", "category": "design"},
+    {"platform": "carrd", "name": "Carrd.co", "url": "https://{username}.carrd.co", "category": "bio"},
+    {"platform": "bento", "name": "Bento.me", "url": "https://bento.me/{username}", "category": "bio"},
+    {"platform": "beacons", "name": "Beacons.ai", "url": "https://beacons.ai/{username}", "category": "bio"},
+    {"platform": "researchgate", "name": "ResearchGate", "url": "https://www.researchgate.net/profile/{username}", "category": "academic"},
+    {"platform": "academia", "name": "Academia.edu", "url": "https://independent.academia.edu/{username}", "category": "academic"},
+    {"platform": "crunchbase", "name": "Crunchbase Org", "url": "https://www.crunchbase.com/organization/{username}", "category": "business"},
+    {"platform": "trustpilot", "name": "Trustpilot", "url": "https://www.trustpilot.com/review/{username}.com", "category": "business"},
+    {"platform": "fiverr", "name": "Fiverr", "url": "https://www.fiverr.com/{username}", "category": "business"},
 ]
 
 
@@ -354,6 +399,12 @@ class OsintCollector:
                         if not any(marker in lower_body for marker in soft_404_markers):
                             exists = True
 
+                    page_title = ""
+                    if exists and resp.text and "<title" in resp.text[:4000].lower():
+                        m_title = re.search(r"<title[^>]*>(.*?)</title>", resp.text[:4000], re.I | re.S)
+                        if m_title:
+                            page_title = re.sub(r"\s+", " ", m_title.group(1)).strip()[:95]
+
                     return {
                         "platform": platform,
                         "name": target["name"],
@@ -361,6 +412,7 @@ class OsintCollector:
                         "url": target_url if exists else None,
                         "exists": exists,
                         "status_code": resp.status_code,
+                        "page_title": page_title,
                     }
                 except Exception:
                     return {
@@ -441,7 +493,7 @@ class OsintCollector:
             except Exception:
                 pass
 
-            # 3. Adobe / Creative Cloud (Heurística passiva)
+            # 3. Google Ecosystem (Heurística passiva)
             try:
                 results.append({
                     "service": "Google Ecosystem",
@@ -453,10 +505,24 @@ class OsintCollector:
             except Exception:
                 pass
 
+        # Enriquecimento passivo adicional (MX/SPF/DMARC, Descartável, OpenPGP, Keybase)
+        extra_intel: dict[str, Any] = {}
+        try:
+            extra_intel = await enrich_email_passive(clean_email)
+            for svc in extra_intel.get("extra_services") or []:
+                results.append(svc)
+        except Exception:
+            pass
+
         confirmed = [r for r in results if r.get("exists")]
         return {
             "email": clean_email,
             "email_hash_md5": email_hash,
+            "is_disposable": extra_intel.get("is_disposable", False),
+            "has_valid_mx": extra_intel.get("has_valid_mx"),
+            "mail_provider": extra_intel.get("mail_provider"),
+            "mx_records": extra_intel.get("mx_records", []),
+            "email_security": extra_intel.get("email_security", {}),
             "total_checked": len(results),
             "total_found": len(confirmed),
             "found": confirmed,
@@ -548,21 +614,14 @@ class OsintCollector:
     # =========================================================================
     @classmethod
     async def inspect_domain(cls, domain_or_url: str) -> dict[str, Any]:
-        """Audita passivamente DNS, certificados SSL (incluindo SANs) e cabeçalhos de segurança."""
+        """Audita passivamente DNS completo (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA), certificados SSL (SANs)
+        e cabeçalhos de segurança HTTP + fingerprinting de tecnologias.
+        """
         clean = re.sub(r"^https?://", "", domain_or_url.strip().lower()).split("/")[0].split(":")[0]
         if not clean or "." not in clean:
             return {"error": "Domínio inválido.", "domain": clean}
 
         logger.info(f"[Argos DomainIntel] Auditando domínio: '{clean}'")
-
-        def _resolve_dns_sync(d: str) -> dict[str, list[str]]:
-            records: dict[str, list[str]] = {"A": [], "CNAME": [], "MX": []}
-            try:
-                ip_info = socket.getaddrinfo(d, None, socket.AF_INET)
-                records["A"] = list({info[4][0] for info in ip_info})
-            except Exception:
-                pass
-            return records
 
         def _inspect_ssl_sync(d: str) -> dict[str, Any]:
             try:
@@ -583,15 +642,17 @@ class OsintCollector:
             except Exception as e:
                 return {"valid": False, "error": str(e), "subject_alt_names": []}
 
-        dns_task = asyncio.to_thread(_resolve_dns_sync, clean)
+        dns_task = resolve_full_dns(clean)
         ssl_task = asyncio.to_thread(_inspect_ssl_sync, clean)
+        http_task = inspect_http_security(f"https://{clean}")
 
-        dns_res, ssl_res = await asyncio.gather(dns_task, ssl_task, return_exceptions=True)
+        dns_res, ssl_res, http_res = await asyncio.gather(dns_task, ssl_task, http_task, return_exceptions=True)
 
         return {
             "domain": clean,
             "dns": dns_res if isinstance(dns_res, dict) else {},
             "ssl_certificate": ssl_res if isinstance(ssl_res, dict) else {"valid": False},
+            "http_security": http_res if isinstance(http_res, dict) else {},
             "status": "success",
         }
 
@@ -744,14 +805,23 @@ class OsintCollector:
                 "transforms": [],
             }
 
+        # 0. JWT Token (eyJ...eyJ...)
+        if re.match(r"^eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*$", q):
+            return {
+                "entity_type": "jwt",
+                "label": "Token JWT (Offline Decoder)",
+                "normalized": q,
+                "transforms": ["jwt_offline_decode", "jwt_security_audit", "claims_pivot_extract"],
+            }
+
         # 1. E-mail
         email_match = re.match(r"^([\w\.\+\-]+)@([\w\.\-]+\.[a-zA-Z]{2,})$", q)
         if email_match:
             local_part, domain_part = email_match.group(1).lower(), email_match.group(2).lower()
             is_corporate = domain_part not in cls.FREE_EMAIL_DOMAINS
-            transforms = ["email_footprint", "breach_stealer_check", "username_footprint", "web_dorks"]
+            transforms = ["email_footprint", "mx_spf_dmarc", "breach_stealer_check", "username_footprint", "web_dorks"]
             if is_corporate:
-                transforms.extend(["domain_inspect", "rdap_br", "shodan_internetdb", "subdomain_enum", "wayback_archive"])
+                transforms.extend(["domain_inspect", "rdap_lookup", "shodan_internetdb", "subdomain_enum", "wayback_archive"])
             return {
                 "entity_type": "email",
                 "label": "E-mail",
@@ -764,14 +834,104 @@ class OsintCollector:
                 "transforms": transforms,
             }
 
-        # 2. Endereço IPv4 (ex: 8.8.8.8, 1.1.1.1)
-        if re.match(r"^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$", q):
+        # 1B. CVE Vulnerability (ex: CVE-2024-3094)
+        if re.match(r"^CVE-\d{4}-\d{4,7}$", q, re.I):
+            return {
+                "entity_type": "cve",
+                "label": "Vulnerabilidade CVE",
+                "normalized": q.upper(),
+                "transforms": ["circl_nvd_cve", "first_epss_score", "exploit_poc_dorks"],
+            }
+
+        # 1C. Carteira Cripto (ETH/EVM, BTC, TRX, SOL)
+        if (
+            re.match(r"^0x[a-fA-F0-9]{40}$", q)
+            or re.match(r"^(?:bc1[ac-hj-np-z02-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{26,34})$", q)
+            or re.match(r"^T[1-9A-HJ-NP-Za-km-z]{33}$", q)
+            or q.lower().startswith("sol:")
+        ):
+            chain_lbl = "Ethereum/EVM" if q.startswith("0x") else ("Tron (TRX)" if q.startswith("T") else ("Solana (SOL)" if q.lower().startswith("sol:") else "Bitcoin (BTC)"))
+            return {
+                "entity_type": "crypto",
+                "label": f"Carteira Cripto ({chain_lbl})",
+                "normalized": q,
+                "blockchain": chain_lbl,
+                "transforms": ["onchain_balance_txs", "contract_detection", "crypto_exposure_dorks"],
+            }
+
+        # 1D. Hash de Arquivo / Malware (MD5=32, SHA-1=40, SHA-256=64 hex)
+        if re.match(r"^(?:[a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$", q):
+            algo = {32: "MD5", 40: "SHA-1", 64: "SHA-256"}[len(q)]
+            return {
+                "entity_type": "hash",
+                "label": f"Hash Forense ({algo})",
+                "normalized": q.lower(),
+                "algorithm": algo,
+                "transforms": ["circl_nsrl_hashlookup", "malwarebazaar_lookup", "threatfox_ioc", "hash_dorks"],
+            }
+
+        # 1E. ASN (AS15169) ou Bloco CIDR (8.8.8.0/24)
+        if re.match(r"^AS\d{1,10}$", q, re.I):
+            return {
+                "entity_type": "asn",
+                "label": "Autonomous System (ASN)",
+                "normalized": q.upper(),
+                "transforms": ["ripestat_as_overview", "announced_bgp_prefixes", "asn_dorks"],
+            }
+        if "/" in q and " " not in q and not q.lower().startswith("http"):
+            try:
+                net_obj = ipaddress.ip_network(q, strict=False)
+                return {
+                    "entity_type": "cidr",
+                    "label": f"Bloco CIDR (IPv{net_obj.version})",
+                    "normalized": str(net_obj),
+                    "transforms": ["cidr_subnet_math", "ripestat_prefix_origin", "shodan_net_pivot"],
+                }
+            except ValueError:
+                pass
+
+        # 1F. Endereço MAC (AA:BB:CC:DD:EE:FF ou AA-BB-CC-DD-EE-FF)
+        if re.match(r"^(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$", q):
+            return {
+                "entity_type": "mac",
+                "label": "Endereço MAC / Hardware",
+                "normalized": q.upper().replace("-", ":"),
+                "transforms": ["ieee_oui_vendor", "mac_randomization_check"],
+            }
+
+        # 1G. Coordenadas Geográficas (-23.5505, -46.6333)
+        coord_m = re.match(r"^\s*(-?(?:[1-8]?\d(?:\.\d+)?|90(?:\.0+)?))\s*,\s*(-?(?:1[0-7]\d(?:\.\d+)?|[1-9]?\d(?:\.\d+)?|180(?:\.0+)?))\s*$", q)
+        if coord_m and ("." in coord_m.group(1) or "." in coord_m.group(2)):
+            return {
+                "entity_type": "coordinates",
+                "label": "Coordenadas GPS (GEOINT)",
+                "normalized": f"{float(coord_m.group(1)):.6f}, {float(coord_m.group(2)):.6f}",
+                "latitude": float(coord_m.group(1)),
+                "longitude": float(coord_m.group(2)),
+                "transforms": ["osm_nominatim_reverse", "satellite_streetview_suncalc"],
+            }
+
+        # 1H. CEP Brasileiro (01310-100)
+        if re.match(r"^\d{5}-\d{3}$", q):
+            return {
+                "entity_type": "cep",
+                "label": "CEP Brasileiro (GEOINT)",
+                "normalized": q,
+                "transforms": ["brasilapi_cep_v2", "viacep_fallback", "geoint_maps_links"],
+            }
+
+        # 2. Endereço IPv4 ou IPv6 (ex: 8.8.8.8, 2001:4860:4860::8888)
+        try:
+            ip_obj = ipaddress.ip_address(q)
             return {
                 "entity_type": "ip",
-                "label": "Endereço IP / Host",
-                "normalized": q,
-                "transforms": ["shodan_internetdb", "reverse_dns", "web_dorks"],
+                "label": f"Endereço IPv{ip_obj.version} / Host",
+                "normalized": str(ip_obj),
+                "ip_version": ip_obj.version,
+                "transforms": ["geoip_asn_rdap", "shodan_internetdb", "reverse_dns_ptr", "web_dorks"],
             }
+        except ValueError:
+            pass
 
         # 3. CNPJ Brasileiro (ex: 00.000.000/0001-91 ou 14 dígitos com filial 0001..0099)
         digits_only = re.sub(r"\D", "", q)
@@ -936,6 +1096,18 @@ class OsintCollector:
             formatted_national = e164
             dash_part = local_number
 
+        global_pn = enrich_phone_global(phone_raw)
+        if global_pn:
+            if not country_code and global_pn.get("country_code"):
+                country_code = global_pn["country_code"]
+                e164 = global_pn.get("e164") or e164
+                formatted_national = global_pn.get("international") or formatted_national
+                country = f"{global_pn.get('geo_description') or global_pn.get('region_code') or 'Internacional'} (+{country_code})"
+                region = global_pn.get("geo_description") or region
+            if global_pn.get("line_type"):
+                line_type = global_pn["line_type"]
+            is_mobile = bool(global_pn.get("is_mobile", is_mobile))
+
         wa_digits = e164.lstrip("+")
         channels = [
             {
@@ -952,6 +1124,13 @@ class OsintCollector:
                 "url": f"https://t.me/+{wa_digits}",
                 "indicator": f"Resolução de perfil público por número ({e164})",
             },
+            {
+                "service": "Signal Direct",
+                "category": "messaging",
+                "exists": True,
+                "url": f"https://signal.me/#p/{e164}",
+                "indicator": f"Endpoint de contato Signal ({e164})",
+            },
         ]
 
         # Dork de exposição pública do número
@@ -966,6 +1145,9 @@ class OsintCollector:
             "country_code": country_code,
             "ddd": ddd,
             "region": region,
+            "carrier": global_pn.get("carrier") or "",
+            "timezones": global_pn.get("timezones") or [],
+            "is_valid": global_pn.get("is_valid", True),
             "line_type": line_type,
             "is_mobile": is_mobile,
             "whatsapp_url": f"https://wa.me/{wa_digits}",
@@ -1219,76 +1401,10 @@ class OsintCollector:
 
     @classmethod
     async def scan_breach_and_stealers(cls, target: str, entity_type: str = "email") -> dict[str, Any]:
-        """Verifica exposição em Infostealers (HudsonRock Cavalier Open OSINT API)
-        e vazamentos de dados históricos (XposedOrNot Free API) sem requerer chave paga.
+        """Executa auditoria multi-fonte completa de Data Breaches, Infostealers e Combo-Lists
+        (XposedOrNot Analytics, LeakCheck Public, HudsonRock Cavalier v2 e ProxyNova COMB).
         """
-        clean_target = (target or "").strip().lower()
-        if not clean_target:
-            return {"target": clean_target, "stealers_found": 0, "stealers": [], "breaches_found": 0, "breaches": []}
-
-        stealers: list[dict[str, Any]] = []
-        breaches: list[str] = []
-
-        hr_endpoint = None
-        if entity_type == "email":
-            hr_endpoint = f"https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-email?email={urllib.parse.quote(clean_target)}"
-        elif entity_type == "username":
-            hr_endpoint = f"https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-username?username={urllib.parse.quote(clean_target)}"
-        elif entity_type == "domain":
-            hr_endpoint = f"https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-domain?domain={urllib.parse.quote(clean_target)}"
-
-        async with httpx.AsyncClient(timeout=8.0, verify=False, headers=cls._get_headers()) as client:
-            if hr_endpoint:
-                try:
-                    resp_hr = await client.get(hr_endpoint)
-                    if resp_hr.status_code == 200:
-                        hr_data = resp_hr.json()
-                        raw_stealers = hr_data.get("stealers") or hr_data.get("data") or []
-                        if isinstance(raw_stealers, list):
-                            for st in raw_stealers[:10]:
-                                if isinstance(st, dict):
-                                    stealers.append({
-                                        "computer_name": st.get("computer_name") or " Infected Host",
-                                        "operating_system": st.get("operating_system") or "Windows",
-                                        "date_compromised": st.get("date_compromised") or "",
-                                        "malware_path": st.get("malware_path") or "Infostealer Log",
-                                        "total_corporate_services": st.get("total_corporate_services") or 0,
-                                        "total_user_services": st.get("total_user_services") or 0,
-                                    })
-                except Exception as exc:
-                    logger.debug(f"[Argos ThreatIntel] HudsonRock lookup indisponível: {exc}")
-
-            if entity_type == "email":
-                try:
-                    resp_xon = await client.get(f"https://api.xposedornot.com/v1/check-email/{urllib.parse.quote(clean_target)}")
-                    if resp_xon.status_code == 200:
-                        xon_data = resp_xon.json()
-                        raw_b = xon_data.get("breaches") or []
-                        if isinstance(raw_b, list):
-                            for b_entry in raw_b:
-                                if isinstance(b_entry, list):
-                                    breaches.extend([str(x) for x in b_entry if x])
-                                elif isinstance(b_entry, str):
-                                    breaches.append(b_entry)
-                        breaches = sorted(set(breaches))[:25]
-                except Exception as exc:
-                    logger.debug(f"[Argos ThreatIntel] XposedOrNot lookup indisponível: {exc}")
-
-        risk = "LOW"
-        if stealers:
-            risk = "CRITICAL"
-        elif breaches:
-            risk = "HIGH"
-
-        return {
-            "target": clean_target,
-            "entity_type": entity_type,
-            "risk_level": risk,
-            "stealers_found": len(stealers),
-            "stealers": stealers,
-            "breaches_found": len(breaches),
-            "breaches": breaches,
-        }
+        return await lookup_data_breaches_deep(target, entity_type=entity_type)
 
     # =========================================================================
     # 7. Construtor de Grafo de Vínculos & Algoritmos de Centralidade
@@ -1505,23 +1621,46 @@ class OsintCollector:
                 })
                 _add_edge(ip_node_id, cve_id, "vulnerable_to", weight=1.8)
 
-        # 6C. Cyber Threat Intel (HudsonRock Infostealers & XposedOrNot Breaches)
+        # 6C. Cyber Threat Intel (HudsonRock Infostealers, XposedOrNot, LeakCheck & COMB)
         threat_intel = dossier_data.get("threat_intelligence") or {}
         for idx, st in enumerate((threat_intel.get("stealers") or [])[:6]):
             st_id = f"stealer_{idx}_{re.sub(r'[^a-z0-9]', '', (st.get('computer_name') or 'host').lower())}"
-            _add_node(st_id, f"🚨 Infostealer: {st.get('computer_name')} ({st.get('operating_system')})", "breach", "infostealer", {
+            _add_node(st_id, f"Infostealer: {st.get('computer_name')} ({st.get('operating_system')})", "breach", "infostealer", {
                 **st,
-                "pivot_query": target,
+                "pivot_query": st.get("ip") or target,
             })
             _add_edge(target_node_id, st_id, "compromised_by_stealer", weight=1.9)
 
-        for b_name in (threat_intel.get("breaches") or [])[:10]:
-            b_id = f"breach_{re.sub(r'[^a-z0-9]', '_', b_name.lower())}"
-            _add_node(b_id, f"🔓 Vazamento: {b_name}", "breach", "data_breach", {
-                "breach": b_name,
-                "pivot_query": b_name,
+        breach_details_list = threat_intel.get("breach_details") or []
+        if breach_details_list:
+            for b_item in breach_details_list[:12]:
+                b_name = b_item.get("name") or "Breach"
+                b_date = b_item.get("date") or ""
+                b_id = f"breach_{re.sub(r'[^a-z0-9]', '_', b_name.lower())}"
+                lbl = f"Breach: {b_name}" + (f" ({b_date})" if b_date else "")
+                _add_node(b_id, lbl, "breach", "data_breach", {
+                    **b_item,
+                    "indicator": ", ".join(b_item.get("data_classes") or []),
+                    "pivot_query": b_item.get("domain") or b_name,
+                })
+                _add_edge(target_node_id, b_id, "exposed_in_breach", weight=1.7)
+        else:
+            for b_name in (threat_intel.get("breaches") or [])[:10]:
+                b_id = f"breach_{re.sub(r'[^a-z0-9]', '_', b_name.lower())}"
+                _add_node(b_id, f"Breach: {b_name}", "breach", "data_breach", {
+                    "breach": b_name,
+                    "pivot_query": b_name,
+                })
+                _add_edge(target_node_id, b_id, "exposed_in_breach", weight=1.7)
+
+        if int(threat_intel.get("combo_exposures_count") or 0) > 0:
+            cmb_id = f"comb_{re.sub(r'[^a-z0-9]', '_', target.lower())[:20]}"
+            _add_node(cmb_id, f"Combo-List ({threat_intel['combo_exposures_count']} registros)", "breach", "credential_dump", {
+                "count": threat_intel["combo_exposures_count"],
+                "pivot_query": target,
+                "indicator": "Credenciais detectadas em listas públicas de vazamento (COMB)",
             })
-            _add_edge(target_node_id, b_id, "exposed_in_breach", weight=1.7)
+            _add_edge(target_node_id, cmb_id, "leaked_in_combolist", weight=1.8)
 
         sub_intel = dossier_data.get("subdomains") or {}
         if sub_intel and sub_intel.get("subdomains"):
@@ -1581,6 +1720,184 @@ class OsintCollector:
             _add_node(m_id, f"[{m.get('preset', 'web')}] {domain}", "mention", "press", meta)
             _add_edge(target_node_id, m_id, "mentioned_in", weight=0.8)
 
+        # 10. Multi-Formato v2.0: GeoIP/ASN, Cripto, Hashes, CVEs, GEOINT, MAC/JWT
+        ip_geo = dossier_data.get("ip_geo_intelligence") or {}
+        if ip_geo and ip_geo.get("status") == "success":
+            if ip_geo.get("asn"):
+                asn_id = f"asn_{ip_geo['asn']}"
+                _add_node(asn_id, f"{ip_geo['asn']} ({(ip_geo.get('org') or '')[:24]})", "tracker", "asn", {"pivot_query": ip_geo["asn"], **ip_geo})
+                _add_edge(target_node_id, asn_id, "announced_by_asn", weight=1.5)
+            if ip_geo.get("reverse_dns"):
+                ptr_id = f"ptr_{ip_geo['reverse_dns']}"
+                _add_node(ptr_id, f"PTR: {ip_geo['reverse_dns']}", "domain", "reverse_dns", {"pivot_query": ip_geo["reverse_dns"]})
+                _add_edge(target_node_id, ptr_id, "ptr_record", weight=1.3)
+            if ip_geo.get("city") or ip_geo.get("country"):
+                loc_lbl = ", ".join(filter(None, [ip_geo.get("city"), ip_geo.get("region"), ip_geo.get("country")]))
+                loc_id = f"ipgeo_{re.sub(r'[^a-z0-9]', '_', loc_lbl.lower())[:28]}"
+                pq = f"{ip_geo['latitude']}, {ip_geo['longitude']}" if ip_geo.get("latitude") is not None else loc_lbl
+                _add_node(loc_id, f"GeoIP: {loc_lbl[:32]}", "geo", "geolocation", {"pivot_query": pq, "url": ip_geo.get("maps_url")})
+                _add_edge(target_node_id, loc_id, "geolocated_at", weight=1.2)
+
+        crypto_intel = dossier_data.get("crypto_intelligence") or {}
+        if crypto_intel and crypto_intel.get("status") == "success":
+            chain = str(crypto_intel.get("blockchain", "crypto")).upper()
+            bal_id = f"crypto_bal_{chain}"
+            bal_lbl = f"{chain}: {crypto_intel.get('balance')} {crypto_intel.get('unit')} ({crypto_intel.get('tx_count') or 0} txs)"
+            _add_node(bal_id, bal_lbl, "crypto", chain.lower(), {"pivot_query": crypto_intel.get("address")})
+            _add_edge(target_node_id, bal_id, "onchain_state", weight=1.5)
+            for tx in (crypto_intel.get("recent_txs") or [])[:5]:
+                txid = tx.get("txid") or ""
+                if txid:
+                    tx_node = f"tx_{txid[:12]}"
+                    _add_node(tx_node, f"TX: {txid[:14]}...", "hash", "blockchain_tx", {"txid": txid, "pivot_query": txid})
+                    _add_edge(target_node_id, tx_node, "transacted_in", weight=1.1)
+
+        hash_intel = dossier_data.get("hash_intelligence") or {}
+        if hash_intel and hash_intel.get("status") == "success":
+            mb = hash_intel.get("malware_bazaar")
+            if isinstance(mb, dict):
+                sig = mb.get("signature") or "Malware Sample"
+                mb_id = f"malware_{re.sub(r'[^a-z0-9]', '_', sig.lower())[:24]}"
+                _add_node(mb_id, f"🚨 Malware: {sig}", "breach", "malware_family", {"pivot_query": sig, **mb})
+                _add_edge(target_node_id, mb_id, "classified_as_malware", weight=2.0)
+            kg = hash_intel.get("known_good")
+            if isinstance(kg, dict):
+                kg_id = f"nsrl_{re.sub(r'[^a-z0-9]', '_', str(kg.get('file_name', 'file')).lower())[:24]}"
+                _add_node(kg_id, f"✓ NSRL: {kg.get('file_name')}", "domain", "known_good_software", {"pivot_query": str(kg.get("file_name") or "")})
+                _add_edge(target_node_id, kg_id, "known_good_binary", weight=1.4)
+
+        cve_intel = dossier_data.get("cve_intelligence") or {}
+        if cve_intel and cve_intel.get("status") == "success":
+            sev_id = f"cve_sev_{cve_intel.get('cve')}"
+            _add_node(sev_id, f"CVSS {cve_intel.get('cvss_score') or 'N/A'} ({cve_intel.get('severity')})", "breach", "cve_severity", {"pivot_query": cve_intel.get("cve")})
+            _add_edge(target_node_id, sev_id, "has_severity", weight=1.6)
+            if cve_intel.get("cwe"):
+                cwe_id = f"cwe_{re.sub(r'[^a-z0-9]', '_', str(cve_intel['cwe']).lower())[:20]}"
+                _add_node(cwe_id, f"CWE: {cve_intel['cwe']}", "tracker", "cwe", {"pivot_query": cve_intel["cwe"]})
+                _add_edge(target_node_id, cwe_id, "weakness_class", weight=1.2)
+
+        asn_cidr = dossier_data.get("asn_cidr_intelligence") or {}
+        if asn_cidr and asn_cidr.get("status") == "success":
+            if asn_cidr.get("holder"):
+                h_id = f"holder_{re.sub(r'[^a-z0-9]', '_', asn_cidr['holder'].lower())[:28]}"
+                _add_node(h_id, f"Org: {asn_cidr['holder'][:32]}", "company", "network_holder", {"pivot_query": asn_cidr["holder"]})
+                _add_edge(target_node_id, h_id, "operated_by", weight=1.6)
+            for pf in (asn_cidr.get("announced_prefixes") or [])[:10]:
+                pf_id = f"cidr_{re.sub(r'[^a-z0-9]', '_', pf.lower())}"
+                _add_node(pf_id, pf, "domain", "bgp_prefix", {"pivot_query": pf})
+                _add_edge(target_node_id, pf_id, "announces_prefix", weight=1.1)
+            for o_asn in (asn_cidr.get("origin_asns") or [])[:5]:
+                oa_id = f"asn_{o_asn}"
+                _add_node(oa_id, o_asn, "tracker", "origin_asn", {"pivot_query": o_asn})
+                _add_edge(target_node_id, oa_id, "originated_by", weight=1.5)
+
+        geo_intel = dossier_data.get("geo_intelligence") or {}
+        if geo_intel and geo_intel.get("status") == "success":
+            if geo_intel.get("display_name"):
+                g_id = f"geoloc_{hashlib.md5(geo_intel['display_name'].encode()).hexdigest()[:10]}"
+                _add_node(g_id, geo_intel["display_name"][:38], "geo", "address", {
+                    "pivot_query": f"{geo_intel.get('city')} {geo_intel.get('state')}".strip() or geo_intel["display_name"],
+                    "url": (geo_intel.get("geoint_links") or {}).get("openstreetmap"),
+                })
+                _add_edge(target_node_id, g_id, "resolved_location", weight=1.5)
+
+        tech_intel = dossier_data.get("technical_intelligence") or {}
+        if tech_intel and tech_intel.get("status") == "success":
+            if tech_intel.get("kind") == "mac" and tech_intel.get("vendor"):
+                v_id = f"oui_{re.sub(r'[^a-z0-9]', '_', tech_intel['vendor'].lower())[:24]}"
+                _add_node(v_id, f"Vendor: {tech_intel['vendor'][:30]}", "company", "hardware_oui", {"pivot_query": tech_intel["vendor"]})
+                _add_edge(target_node_id, v_id, "manufactured_by", weight=1.5)
+            elif tech_intel.get("kind") == "jwt":
+                for pv in (tech_intel.get("extracted_pivots") or [])[:6]:
+                    pv_id = f"jwt_claim_{hashlib.md5(pv.encode()).hexdigest()[:10]}"
+                    _add_node(pv_id, f"Claim: {pv[:32]}", "email" if "@" in pv else "domain", "jwt_claim", {"pivot_query": pv})
+                    _add_edge(target_node_id, pv_id, "jwt_contains_claim", weight=1.4)
+
+        # 11. Deep OSINT v2.1: Identidade Profunda, Diários Oficiais, Recon & Agregador Web
+        id_deep = dossier_data.get("identity_deep_intelligence") or {}
+        if isinstance(id_deep, dict):
+            for idx, ce in enumerate((id_deep.get("commit_emails") or [])[:8]):
+                em_v = ce.get("email") or ""
+                if em_v:
+                    ce_id = f"commit_em_{idx}_{hashlib.md5(em_v.encode()).hexdigest()[:8]}"
+                    _add_node(ce_id, em_v, "email", "git_commit_email", {
+                        "pivot_query": em_v,
+                        "email": em_v,
+                        "indicator": f"Autor: {ce.get('name')} ({ce.get('source')})",
+                    })
+                    _add_edge(target_node_id, ce_id, "git_commit_email", weight=1.9)
+            for idx, vp in enumerate((id_deep.get("verified_proofs") or [])[:10]):
+                ident = vp.get("identity") or ""
+                if ident:
+                    vp_id = f"proof_{idx}_{re.sub(r'[^a-z0-9]', '_', ident.lower())[:20]}"
+                    _add_node(vp_id, f"✓ {vp.get('platform')}: {ident[:24]}", "social_account", "verified_proof", {
+                        "pivot_query": ident,
+                        "url": vp.get("url"),
+                        "source_engine": vp.get("source"),
+                    })
+                    _add_edge(target_node_id, vp_id, "cryptographic_proof", weight=1.7)
+
+        br_pub = dossier_data.get("brazil_public_intelligence") or {}
+        if isinstance(br_pub, dict):
+            for idx, gz in enumerate((br_pub.get("official_gazettes") or [])[:5]):
+                city = f"{gz.get('territory_name')}-{gz.get('state_code')}"
+                gz_id = f"gazette_{idx}"
+                _add_node(gz_id, f"Diário Oficial: {city} ({gz.get('date')})", "company", "official_gazette", {
+                    "pivot_query": gz.get("territory_name") or city,
+                    "date": gz.get("date"),
+                    "url": gz.get("url"),
+                    "indicator": (gz.get("excerpt") or "")[:140],
+                })
+                _add_edge(target_node_id, gz_id, "cited_in_gazette", weight=1.5)
+            for idx, sc in enumerate((br_pub.get("federal_sanctions") or [])[:5]):
+                sc_id = f"ceis_{idx}"
+                _add_node(sc_id, f"🚨 {sc.get('type', 'CEIS')[:28]}", "breach", "federal_sanction", {
+                    "pivot_query": target,
+                    "source_engine": sc.get("organ") or "CGU / CEIS",
+                    "date": sc.get("start_date"),
+                })
+                _add_edge(target_node_id, sc_id, "sanctioned_in_ceis", weight=2.2)
+
+        deep_rec = dossier_data.get("deep_recon_intelligence") or {}
+        if isinstance(deep_rec, dict):
+            for ch_dom in (deep_rec.get("cohosted_domains") or [])[:10]:
+                ch_id = f"cohost_{re.sub(r'[^a-z0-9.]', '_', ch_dom)}"
+                _add_node(ch_id, ch_dom, "domain", "cohosted_domain", {
+                    "pivot_query": ch_dom,
+                    "domain": ch_dom,
+                    "indicator": "Domínio co-hospedado / Passive DNS",
+                })
+                _add_edge(target_node_id, ch_id, "cohosted_with", weight=1.3)
+            ws = deep_rec.get("web_surface") or {}
+            if ws.get("favicon_mmh3") is not None:
+                fav_h = ws["favicon_mmh3"]
+                _add_node(f"fav_{fav_h}", f"Favicon MMH3: {fav_h}", "hash", "favicon_hash", {
+                    "pivot_query": str(fav_h),
+                    "url": ws.get("shodan_favicon_url"),
+                    "indicator": "Assinatura MurmurHash3 para Shodan Origin Discovery",
+                })
+                _add_edge(target_node_id, f"fav_{fav_h}", "has_favicon_hash", weight=1.4)
+            for idx, uh in enumerate((deep_rec.get("urlhaus_malware_urls") or [])[:4]):
+                uh_id = f"urlhaus_{idx}"
+                _add_node(uh_id, f"🚨 URLhaus: {uh.get('threat')}", "breach", "malware_url", {
+                    "url": uh.get("url"),
+                    "date": uh.get("date_added"),
+                    "source_engine": "abuse.ch URLhaus",
+                })
+                _add_edge(target_node_id, uh_id, "distributes_malware", weight=2.2)
+
+        web_agg = dossier_data.get("web_aggregation") or {}
+        if isinstance(web_agg, dict):
+            kg = web_agg.get("knowledge_graph")
+            if isinstance(kg, dict) and kg.get("wikidata_id"):
+                kg_id = f"wikidata_{kg['wikidata_id']}"
+                _add_node(kg_id, f"Wikidata {kg['wikidata_id']}: {kg.get('label', '')[:24]}", "company", "knowledge_graph", {
+                    "pivot_query": kg.get("label") or target,
+                    "url": kg.get("url"),
+                    "indicator": kg.get("description"),
+                })
+                _add_edge(target_node_id, kg_id, "wikidata_entity", weight=1.5)
+
         # Cálculo de Graus (Degree) e Detecção de Nós Pontes (Bridge Nodes)
         degree_map: dict[str, int] = {n["id"]: 0 for n in nodes}
         for e in edges:
@@ -1633,11 +1950,82 @@ class OsintCollector:
         corporate_res: Optional[dict[str, Any]] = None
         rdap_res: Optional[dict[str, Any]] = None
         ip_threat_res: Optional[dict[str, Any]] = None
+        ip_geo_res: Optional[dict[str, Any]] = None
         threat_res: Optional[dict[str, Any]] = None
+        crypto_res: Optional[dict[str, Any]] = None
+        hash_res: Optional[dict[str, Any]] = None
+        cve_res: Optional[dict[str, Any]] = None
+        asn_cidr_res: Optional[dict[str, Any]] = None
+        geo_res: Optional[dict[str, Any]] = None
+        technical_res: Optional[dict[str, Any]] = None
         all_mentions: list[dict[str, Any]] = []
         transforms_executed: list[str] = []
 
-        if etype == "email":
+        if etype == "jwt":
+            transforms_executed.extend(["JWT Offline Header/Payload Decoder", "OPSEC Claims & Algorithm Audit"])
+            technical_res = decode_jwt_token(norm)
+
+        elif etype == "cve":
+            transforms_executed.extend(["CIRCL/NVD Official CVE Lookup", "FIRST EPSS Exploit Prediction", "PoC & Exploit Dorks"])
+            tasks = [
+                lookup_cve_intel(norm),
+                cls.search_dork(norm, preset="custom", max_results=8, custom_dork=f'"{norm}" (exploit OR poc OR github OR advisory)'),
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            if isinstance(results[0], dict):
+                cve_res = results[0]
+            if isinstance(results[1], list):
+                all_mentions.extend(results[1])
+
+        elif etype == "crypto":
+            transforms_executed.extend(["On-Chain Public RPC / Explorer Lookup", "Contract vs EOA Detection", "Wallet Exposure Dorks"])
+            tasks = [
+                lookup_crypto_wallet(norm),
+                cls.search_dork(norm, preset="custom", max_results=8, custom_dork=f'"{norm}"'),
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            if isinstance(results[0], dict):
+                crypto_res = results[0]
+            if isinstance(results[1], list):
+                all_mentions.extend(results[1])
+
+        elif etype == "hash":
+            transforms_executed.extend(["CIRCL NSRL Known-Good Lookup", "MalwareBazaar (abuse.ch)", "ThreatFox IOC", "Hash Exposure Dorks"])
+            tasks = [
+                lookup_file_hash_intel(norm),
+                cls.search_dork(norm, preset="custom", max_results=8, custom_dork=f'"{norm}"'),
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            if isinstance(results[0], dict):
+                hash_res = results[0]
+            if isinstance(results[1], list):
+                all_mentions.extend(results[1])
+
+        elif etype in ("asn", "cidr"):
+            transforms_executed.extend(["RIPEstat BGP & Holder Overview", "Announced Prefixes / Subnet Math", "Network Exposure Dorks"])
+            tasks = [
+                lookup_asn_or_cidr(norm),
+                cls.search_dork(norm, preset="custom", max_results=6, custom_dork=f'"{norm}"'),
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            if isinstance(results[0], dict):
+                asn_cidr_res = results[0]
+            if isinstance(results[1], list):
+                all_mentions.extend(results[1])
+
+        elif etype == "mac":
+            transforms_executed.extend(["IEEE OUI Hardware Vendor Lookup", "MAC Privacy / Randomization Audit"])
+            technical_res = await lookup_mac_address(norm)
+
+        elif etype == "coordinates":
+            transforms_executed.extend(["OpenStreetMap Nominatim Reverse Geocode", "Satellite / StreetView / SunCalc GEOINT"])
+            geo_res = await lookup_coordinates(classification["latitude"], classification["longitude"])
+
+        elif etype == "cep":
+            transforms_executed.extend(["BrasilAPI CEP v2 (Coords & Endereço)", "ViaCEP Fallback", "GEOINT Maps & StreetView"])
+            geo_res = await lookup_cep_br(norm)
+
+        elif etype == "email":
             local_part = classification.get("local_part", "")
             domain_part = classification.get("domain_part", "")
             is_corp = classification.get("is_corporate_domain", False)
@@ -1649,7 +2037,7 @@ class OsintCollector:
                 cls.search_dork(norm, preset="custom", max_results=10, custom_dork=f'"{norm}" OR "{local_part}"'),
             ]
             transforms_executed.extend([
-                "Holehe Email Footprint",
+                "Email Passive Footprint (MX/SPF/DMARC/PGP/Keybase)",
                 "HudsonRock & XposedOrNot Breach Check",
                 f"Username Pivot (@{local_part})",
                 "Email Exposure Dorks",
@@ -1660,11 +2048,9 @@ class OsintCollector:
                     cls.inspect_domain(domain_part),
                     cls.enumerate_subdomains(domain_part, limit=30),
                     cls.query_wayback_snapshots(f"https://{domain_part}", limit=10),
-                    cls.scan_rdap_br(domain_part) if domain_part.endswith(".br") else asyncio.sleep(0, result=None),
+                    lookup_global_rdap(domain_part, kind="domain"),
                 ])
-                transforms_executed.extend([f"Domain & SSL ({domain_part})", "Subdomains (crt.sh)", "Wayback CDX"])
-                if domain_part.endswith(".br"):
-                    transforms_executed.append("RDAP Registro.br")
+                transforms_executed.extend([f"Domain Full DNS/SSL/HTTP ({domain_part})", "Subdomains (crt.sh)", "Wayback CDX", "Global RDAP"])
 
             results = await asyncio.gather(*tasks, return_exceptions=True)
             if isinstance(results[0], dict):
@@ -1707,7 +2093,9 @@ class OsintCollector:
 
         elif etype == "cpf":
             fmt_cpf = classification.get("formatted", norm)
+            technical_res = {"status": "success", "kind": "cpf", **validate_cpf(fmt_cpf)}
             transforms_executed.extend([
+                "Validação Matemática CPF & Região Fiscal (9º Dígito)",
                 "Diários Oficiais (DOU / Estados) Dorks",
                 "Jusbrasil & Processos Judiciais",
                 "Portal da Transparência & Quadro Societário",
@@ -1719,21 +2107,25 @@ class OsintCollector:
 
         elif etype == "ip":
             transforms_executed.extend([
+                "GeoIP, ASN, RDAP & Reverse DNS (PTR)",
                 "Shodan InternetDB (Open Ports, CPEs & CVEs)",
                 "IP Exposure & Threat Dorks",
             ])
             tasks = [
-                cls.scan_ip_threat_intel([norm]),
+                cls.scan_ip_threat_intel([norm]) if classification.get("ip_version", 4) == 4 else asyncio.sleep(0, result=None),
+                lookup_ip_geo_asn(norm),
                 cls.search_dork(norm, preset="custom", max_results=8, custom_dork=f'"{norm}"'),
             ]
             results = await asyncio.gather(*tasks, return_exceptions=True)
             if isinstance(results[0], dict):
                 ip_threat_res = results[0]
-            if isinstance(results[1], list):
-                all_mentions.extend(results[1])
+            if isinstance(results[1], dict):
+                ip_geo_res = results[1]
+            if isinstance(results[2], list):
+                all_mentions.extend(results[2])
 
         elif etype == "phone":
-            transforms_executed.extend(["Phone E.164 & DDD Geolocation", "WhatsApp / Telegram Endpoints", "Phone Exposure Dorks"])
+            transforms_executed.extend(["Global Phone E.164, Carrier & DDD Geolocation", "WhatsApp / Telegram / Signal Endpoints", "Phone Exposure Dorks"])
             phone_res = await cls.scan_phone_footprint(query)
             if isinstance(phone_res, dict) and isinstance(phone_res.get("web_mentions"), list):
                 all_mentions.extend(phone_res["web_mentions"])
@@ -1741,7 +2133,9 @@ class OsintCollector:
         elif etype == "domain":
             brand_slug = classification.get("brand_slug", "")
             transforms_executed.extend([
-                "DNS (A/MX) & SSL SANs",
+                "Full DNS (A/AAAA/MX/NS/TXT/SPF/DMARC) & SSL SANs",
+                "HTTP Security Headers & Tech Stack Fingerprint",
+                "RDAP Registro.br (Titular & CNPJ)" if norm.endswith(".br") else "Global RDAP (IANA/Registrar)",
                 "Shodan InternetDB (Ports & CVEs)",
                 "HudsonRock Domain Stealer Exposure",
                 "Subdomain Enumeration (crt.sh)",
@@ -1750,8 +2144,6 @@ class OsintCollector:
                 f"Brand Handle Pivot (@{brand_slug})",
                 "Domain Reputation Dorks",
             ])
-            if norm.endswith(".br"):
-                transforms_executed.insert(1, "RDAP Registro.br (Titular & CNPJ)")
 
             tasks = [
                 cls.inspect_domain(norm),
@@ -1761,7 +2153,7 @@ class OsintCollector:
                 cls.scan_username_footprint(brand_slug, limit_targets=30) if brand_slug else asyncio.sleep(0, result=None),
                 cls.search_dork(norm, preset="reputation", max_results=10),
                 cls.scan_breach_and_stealers(norm, "domain"),
-                cls.scan_rdap_br(norm) if norm.endswith(".br") else asyncio.sleep(0, result=None),
+                cls.scan_rdap_br(norm) if norm.endswith(".br") else lookup_global_rdap(norm, kind="domain"),
             ]
             results = await asyncio.gather(*tasks, return_exceptions=True)
             if isinstance(results[0], dict):
@@ -1793,7 +2185,7 @@ class OsintCollector:
                 "Bio & Outbound Link Extractor",
                 "Web Trackers (GA4/GTM/Pixel)",
                 "Wayback Machine CDX",
-                f"Domain & SSL ({domain_part})",
+                f"Domain Full DNS, SSL & HTTP Security ({domain_part})",
             ])
             tasks = [
                 cls.resolve_bio_url(norm),
@@ -1871,6 +2263,92 @@ class OsintCollector:
             if resolved_ips:
                 ip_threat_res = await cls.scan_ip_threat_intel(resolved_ips[:4])
 
+        # =====================================================================
+        # Enriquecimento OSINT Profundo Multi-Fonte v2.1 (Execução Paralela)
+        # =====================================================================
+        identity_deep_res: Optional[dict[str, Any]] = None
+        web_aggregation_res: Optional[dict[str, Any]] = None
+        brazil_public_res: Optional[dict[str, Any]] = None
+        deep_recon_res: Optional[dict[str, Any]] = None
+
+        deep_tasks: dict[str, Any] = {}
+        if etype in ("email", "username"):
+            deep_tasks["identity"] = enrich_identity_deep(norm, etype)
+            transforms_executed.append("Deep Identity (GitHub Commits / Gravatar JSON / Keybase / Bluesky / Holehe)")
+
+        if etype in ("entity", "cnpj", "domain", "url", "username", "email", "cve"):
+            agg_q = (
+                (corporate_res or {}).get("razao_social")
+                or (rdap_res or {}).get("owner_name")
+                or norm
+            )
+            deep_tasks["web_agg"] = aggregate_web_intelligence(str(agg_q), etype)
+            transforms_executed.append("Multi-Source Aggregator (Google News RSS / GDELT / Wikidata / Reddit / HN / OpenAlex)")
+
+        if etype in ("cnpj", "cpf", "entity") or (etype == "domain" and norm.endswith(".br")):
+            corp_name = (corporate_res or {}).get("razao_social") or (rdap_res or {}).get("owner_name") or ""
+            deep_tasks["brazil"] = lookup_brazil_public_records(norm, etype, corporate_name=str(corp_name))
+            transforms_executed.append("OSINT Brasil (Querido Diário Municipal / Câmara / Portal da Transparência)")
+
+        if etype in ("domain", "url", "ip"):
+            recon_target = classification.get("domain_part", norm) if etype == "url" else norm
+            recon_kind = "ip" if etype == "ip" else "domain"
+            if recon_target:
+                deep_tasks["recon"] = recon_domain_and_ip_deep(recon_target, recon_kind)
+                transforms_executed.append("Advanced Recon (URLScan.io / Reverse IP / Favicon MMH3 / GreyNoise / URLhaus)")
+
+        if deep_tasks:
+            keys_order = list(deep_tasks.keys())
+            deep_out = await asyncio.gather(*(deep_tasks[k] for k in keys_order), return_exceptions=True)
+            for k_name, val in zip(keys_order, deep_out):
+                if not isinstance(val, dict):
+                    continue
+                if k_name == "identity":
+                    identity_deep_res = val
+                    # Mescla checagens Holehe passivas no resultado de e-mail para unificar visualização
+                    if email_res and val.get("email_services_checked"):
+                        existing_svcs = {r.get("service") for r in email_res.get("all_results", [])}
+                        for extra_s in val["email_services_checked"]:
+                            if extra_s.get("service") not in existing_svcs:
+                                email_res.setdefault("all_results", []).append(extra_s)
+                                if extra_s.get("exists"):
+                                    email_res.setdefault("found", []).append(extra_s)
+                        email_res["total_checked"] = len(email_res.get("all_results", []))
+                        email_res["total_found"] = len(email_res.get("found", []))
+                elif k_name == "web_agg":
+                    web_aggregation_res = val
+                elif k_name == "brazil":
+                    brazil_public_res = val
+                elif k_name == "recon":
+                    deep_recon_res = val
+
+        # Garante que todo alvo (mesmo telefone, CPF, CNPJ, IP ou nome) receba portais de consulta de vazamentos!
+        if threat_res is None:
+            from collectors.entity_intel import build_breach_verification_portals
+            threat_res = {
+                "target": norm,
+                "entity_type": etype,
+                "risk_level": "LOW",
+                "risk_score": 0,
+                "breaches_found": 0,
+                "breaches": [],
+                "breach_details": [],
+                "exposed_data_classes": [],
+                "stealers_found": 0,
+                "stealers": [],
+                "combo_exposures_count": 0,
+                "combo_samples": [],
+                "sources_audited": [
+                    {
+                        "engine": "Leak & Dump Dorks",
+                        "status": "checked",
+                        "hits": len(all_mentions),
+                        "detail": "Pesquisa booleana em menções abertas concluída",
+                    }
+                ],
+                "verification_portals": build_breach_verification_portals(norm, etype),
+            }
+
         dossier: dict[str, Any] = {
             "query": query.strip(),
             "target": norm,
@@ -1883,12 +2361,23 @@ class OsintCollector:
             "corporate_intelligence": corporate_res,
             "rdap_intelligence": rdap_res,
             "ip_threat_intelligence": ip_threat_res,
+            "ip_geo_intelligence": ip_geo_res,
             "threat_intelligence": threat_res,
+            "crypto_intelligence": crypto_res,
+            "hash_intelligence": hash_res,
+            "cve_intelligence": cve_res,
+            "asn_cidr_intelligence": asn_cidr_res,
+            "geo_intelligence": geo_res,
+            "technical_intelligence": technical_res,
             "digital_footprint": footprint_res,
             "domain_intelligence": domain_res,
             "subdomains": subdomain_res,
             "bio_intelligence": bio_res,
             "archive_intelligence": archive_res,
+            "identity_deep_intelligence": identity_deep_res,
+            "web_aggregation": web_aggregation_res,
+            "brazil_public_intelligence": brazil_public_res,
+            "deep_recon_intelligence": deep_recon_res,
             "web_mentions": all_mentions,
             "total_web_mentions": len(all_mentions),
         }

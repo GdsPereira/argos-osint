@@ -11,6 +11,7 @@ import {
   UnifiedPost,
   OmnichannelAuditReport,
 } from '../../models/multi-platform.model';
+import { IconComponent } from '../ui/icon/icon.component';
 
 interface PlatformOption {
   id: PlatformType;
@@ -23,51 +24,55 @@ interface PlatformOption {
 @Component({
   selector: 'app-multi-search',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, IconComponent],
   template: `
     <div class="multi-search-wrapper">
       <!-- Search Control Card -->
       <div class="search-hero-card">
         <div class="hero-header">
           <div class="hero-title-group">
-            <span class="hero-badge">🌐 Social Listening & Multi-Platform Intelligence</span>
-            <h2 class="hero-title">Pesquisa Transmídia & Auditoria Cross-Platform</h2>
+            <span class="hero-badge">
+              <app-icon name="radio" [size]="12"></app-icon>
+              <span>Social Listening &amp; Multi-Platform Intelligence</span>
+            </span>
+            <h2 class="hero-title">Pesquisa Transmídia &amp; Auditoria Cross-Platform</h2>
             <p class="hero-subtitle">
-              Colete, monitore e compare métricas em tempo real no <strong>YouTube, Reddit, TikTok, Twitter/X, Threads e Instagram</strong> com inteligência artificial integrada.
+              Colete, monitore e compare sinais em tempo real no <strong>YouTube, Reddit, TikTok, Twitter/X, Threads, Instagram e Web</strong> com auditoria omnichannel por IA.
             </p>
           </div>
 
           <div class="hero-actions">
-            <button class="btn btn-sm btn-outline history-btn" (click)="openHistoryModal()">
-              <span>🕒 Histórico no Banco</span>
-              <span class="badge badge-sm" *ngIf="historyList.length > 0">{{ historyList.length }}</span>
+            <button class="btn btn-sm btn-secondary history-btn" (click)="openHistoryModal()">
+              <app-icon name="database" [size]="14"></app-icon>
+              <span>Histórico</span>
+              <span class="badge badge-sm badge-primary" *ngIf="historyList.length > 0">{{ historyList.length }}</span>
             </button>
           </div>
         </div>
 
         <!-- Search Mode Toggle -->
         <div class="mode-toggle-group">
-          <button 
-            type="button" 
-            class="mode-btn" 
+          <button
+            type="button"
+            class="mode-btn"
             [class.active]="searchMode === 'topic'"
             (click)="setSearchMode('topic')">
-            <span class="mode-icon">🔍</span>
+            <span class="mode-icon-box"><app-icon name="search" [size]="18"></app-icon></span>
             <div class="mode-text">
               <strong>Social Listening / Palavra-Chave</strong>
-              <small>Buscar posts, discussões, vídeos e menções em alta</small>
+              <small>Monitorar posts, discussões, vídeos e menções em alta</small>
             </div>
           </button>
 
-          <button 
-            type="button" 
-            class="mode-btn" 
+          <button
+            type="button"
+            class="mode-btn"
             [class.active]="searchMode === 'profile'"
             (click)="setSearchMode('profile')">
-            <span class="mode-icon">👤</span>
+            <span class="mode-icon-box"><app-icon name="user" [size]="18"></app-icon></span>
             <div class="mode-text">
               <strong>Análise de Perfil / Criador</strong>
-              <small>Investigar contas e canais em múltiplas redes simultaneamente</small>
+              <small>Investigar canais e contas em múltiplas redes simultaneamente</small>
             </div>
           </button>
         </div>
@@ -75,25 +80,25 @@ interface PlatformOption {
         <!-- Platform Checkboxes / Pills -->
         <div class="platform-selector-section">
           <div class="selector-header">
-            <span class="selector-label">Selecione as Redes para Monitoramento:</span>
+            <span class="selector-label">Redes Monitoradas</span>
             <div class="selector-quick-actions">
               <button type="button" class="btn-link" (click)="selectAllPlatforms(true)">Marcar Todas</button>
               <span class="divider">•</span>
-              <button type="button" class="btn-link" (click)="selectAllPlatforms(false)">Desmarcar Todas</button>
+              <button type="button" class="btn-link" (click)="selectAllPlatforms(false)">Limpar</button>
             </div>
           </div>
 
           <div class="platform-chips-grid">
-            <label 
-              *ngFor="let p of platforms" 
-              class="platform-chip" 
+            <label
+              *ngFor="let p of platforms"
+              class="platform-chip"
               [class.active]="p.selected"
               [style.--chip-accent]="p.color">
-              <input 
-                type="checkbox" 
-                [(ngModel)]="p.selected" 
+              <input
+                type="checkbox"
+                [(ngModel)]="p.selected"
                 class="chip-checkbox">
-              <span class="chip-icon">{{ p.icon }}</span>
+              <span class="chip-dot" [style.background]="p.color"></span>
               <span class="chip-name">{{ p.name }}</span>
             </label>
           </div>
@@ -102,38 +107,43 @@ interface PlatformOption {
         <!-- Search Input Bar -->
         <div class="search-bar-row">
           <div class="search-input-wrap">
-            <span class="search-icon-prefix">{{ searchMode === 'profile' ? '👤' : '🔍' }}</span>
-            <input 
-              type="text" 
-              class="search-main-input" 
-              [(ngModel)]="searchQuery" 
-              [placeholder]="searchMode === 'profile' ? 'Digite o nome do canal ou @usuario (ex: mrbeast, techbr)...' : 'Digite o termo, marca ou hashtag (ex: inteligência artificial, #chatgpt)...'"
+            <span class="search-icon-prefix">
+              <app-icon [name]="searchMode === 'profile' ? 'user' : 'search'" [size]="16"></app-icon>
+            </span>
+            <input
+              type="text"
+              class="search-main-input"
+              [(ngModel)]="searchQuery"
+              [placeholder]="searchMode === 'profile' ? 'Digite o canal ou @usuario (ex: mrbeast, techbr)...' : 'Digite o termo, marca ou hashtag (ex: cibersegurança, #osint)...'"
               (keyup.enter)="startSearch()">
-            <button class="clear-btn" *ngIf="searchQuery" (click)="searchQuery = ''">✕</button>
+            <button class="clear-btn" *ngIf="searchQuery" (click)="searchQuery = ''" aria-label="Limpar busca">
+              <app-icon name="x" [size]="14"></app-icon>
+            </button>
           </div>
 
           <div class="limit-input-wrap">
-            <label class="limit-label" title="Quantidade máxima de conteúdos por rede">Limite:</label>
+            <label class="limit-label" title="Quantidade máxima de conteúdos por rede">Limite</label>
             <select [(ngModel)]="maxLimit" class="limit-select">
-              <option [value]="15">15 posts / rede</option>
-              <option [value]="25">25 posts / rede</option>
-              <option [value]="50">50 posts / rede</option>
+              <option [value]="15">15 / rede</option>
+              <option [value]="25">25 / rede</option>
+              <option [value]="50">50 / rede</option>
             </select>
           </div>
 
-          <button 
-            type="button" 
-            class="btn btn-primary search-submit-btn" 
+          <button
+            type="button"
+            class="btn btn-primary search-submit-btn"
             [disabled]="isSearching || !searchQuery.trim() || getSelectedPlatforms().length === 0"
             (click)="startSearch()">
             <span class="spinner-sm" *ngIf="isSearching"></span>
-            <span>{{ isSearching ? 'Coletando...' : '🚀 Disparar Busca Transmídia' }}</span>
+            <app-icon *ngIf="!isSearching" name="zap" [size]="15"></app-icon>
+            <span>{{ isSearching ? 'Coletando...' : 'Executar Busca Transmídia' }}</span>
           </button>
         </div>
 
         <!-- Optional Token Override Expander -->
         <details class="credentials-expander">
-          <summary>⚙️ Configurações Avançadas de Tokens (Opcional se configurado no servidor)</summary>
+          <summary>Configurações Avançadas de Tokens (Opcional se configurado no .env)</summary>
           <div class="expander-content">
             <div class="form-group-token">
               <label>Token Apify Personalizado (fallback para TikTok, Reddit, Twitter, Threads):</label>
@@ -172,7 +182,7 @@ interface PlatformOption {
         <!-- Global KPIs Header Cards -->
         <div class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-icon-wrap kpi-blue">🌐</div>
+            <div class="kpi-icon-wrap kpi-blue"><app-icon name="globe" [size]="20"></app-icon></div>
             <div class="kpi-data">
               <span class="kpi-label">Total de Conteúdos</span>
               <strong class="kpi-value">{{ searchResult.total_items | number }}</strong>
@@ -181,7 +191,7 @@ interface PlatformOption {
           </div>
 
           <div class="kpi-card">
-            <div class="kpi-icon-wrap kpi-purple">👁️</div>
+            <div class="kpi-icon-wrap kpi-purple"><app-icon name="eye" [size]="20"></app-icon></div>
             <div class="kpi-data">
               <span class="kpi-label">Visualizações Agregadas</span>
               <strong class="kpi-value">{{ searchResult.total_views | number }}</strong>
@@ -190,7 +200,7 @@ interface PlatformOption {
           </div>
 
           <div class="kpi-card">
-            <div class="kpi-icon-wrap kpi-green">💬</div>
+            <div class="kpi-icon-wrap kpi-green"><app-icon name="message-square" [size]="20"></app-icon></div>
             <div class="kpi-data">
               <span class="kpi-label">Total de Interações</span>
               <strong class="kpi-value">{{ searchResult.total_interactions | number }}</strong>
@@ -199,7 +209,7 @@ interface PlatformOption {
           </div>
 
           <div class="kpi-card">
-            <div class="kpi-icon-wrap kpi-amber">📈</div>
+            <div class="kpi-icon-wrap kpi-amber"><app-icon name="trend-up" [size]="20"></app-icon></div>
             <div class="kpi-data">
               <span class="kpi-label">Taxa Média de Engajamento</span>
               <strong class="kpi-value">{{ searchResult.avg_engagement_rate | number:'1.2-2' }}%</strong>
@@ -210,15 +220,15 @@ interface PlatformOption {
 
         <!-- Platform Breakdown Cards -->
         <div class="platform-breakdown-section">
-          <h3 class="section-title">📊 Desempenho por Plataforma</h3>
+          <h3 class="section-title"><app-icon name="bar-chart" [size]="16"></app-icon> Desempenho por Plataforma</h3>
           <div class="platform-summary-grid">
-            <div 
-              *ngFor="let entry of getPlatformSummaryEntries()" 
+            <div
+              *ngFor="let entry of getPlatformSummaryEntries()"
               class="platform-summary-card"
               [style.--card-accent]="getPlatformColor(entry.key)">
               <div class="card-top">
                 <div class="platform-badge">
-                  <span>{{ getPlatformIcon(entry.key) }}</span>
+                  <span class="chip-dot" [style.background]="getPlatformColor(entry.key)"></span>
                   <strong>{{ getPlatformName(entry.key) }}</strong>
                 </div>
                 <span class="status-indicator" [class.status-success]="entry.value.status === 'success'" [class.status-error]="entry.value.status === 'error'">
@@ -246,7 +256,7 @@ interface PlatformOption {
               </div>
 
               <div class="card-footer" *ngIf="entry.value.error_message">
-                <small class="text-error" [title]="entry.value.error_message">⚠️ {{ entry.value.error_message }}</small>
+                <small class="text-error" [title]="entry.value.error_message">{{ entry.value.error_message }}</small>
               </div>
             </div>
           </div>
@@ -255,27 +265,31 @@ interface PlatformOption {
         <!-- Navigation Tabs: Posts vs Omnichannel AI -->
         <div class="view-tabs-header">
           <div class="tabs-left">
-            <button 
-              class="tab-btn" 
-              [class.active]="activeViewTab === 'posts'" 
+            <button
+              class="tab-btn"
+              [class.active]="activeViewTab === 'posts'"
               (click)="activeViewTab = 'posts'">
-              <span>📰 Feed de Conteúdos ({{ filteredPosts.length }})</span>
+              <app-icon name="layers" [size]="14"></app-icon>
+              <span>Feed de Conteúdos ({{ filteredPosts.length }})</span>
             </button>
-            <button 
-              class="tab-btn ai-tab-btn" 
-              [class.active]="activeViewTab === 'ai'" 
+            <button
+              class="tab-btn ai-tab-btn"
+              [class.active]="activeViewTab === 'ai'"
               (click)="activeViewTab = 'ai'">
-              <span>🧠 Auditoria IA Omnichannel 360°</span>
+              <app-icon name="sparkles" [size]="14"></app-icon>
+              <span>Auditoria IA Omnichannel 360°</span>
               <span class="badge badge-ai-pulse" *ngIf="aiReport">Pronto</span>
             </button>
           </div>
 
           <div class="tabs-right">
-            <button class="btn btn-sm btn-outline" (click)="exportCsv()">
-              <span>📥 Exportar CSV Multi-Rede</span>
+            <button class="btn btn-sm btn-secondary" (click)="exportCsv()">
+              <app-icon name="download" [size]="13"></app-icon>
+              <span>Exportar CSV</span>
             </button>
             <button class="btn btn-sm btn-outline" (click)="exportJson()">
-              <span>💾 JSON</span>
+              <app-icon name="file-text" [size]="13"></app-icon>
+              <span>JSON</span>
             </button>
           </div>
         </div>
@@ -402,14 +416,15 @@ interface PlatformOption {
         <div class="tab-pane" *ngIf="activeViewTab === 'ai'">
           <!-- Trigger Button when not generated -->
           <div class="ai-hero-box" *ngIf="!aiReport && !isGeneratingAi">
-            <div class="ai-hero-icon">✨</div>
-            <h3>Diagnóstico Estratégico & Auditoria Omnichannel 360°</h3>
+            <div class="ai-hero-icon"><app-icon name="sparkles" [size]="28"></app-icon></div>
+            <h3>Diagnóstico Estratégico &amp; Auditoria Omnichannel 360°</h3>
             <p>
-              Nossa inteligência artificial analisa os dados cruzados de todas as redes pesquisadas para entregar:
-              ressonância entre canais, análise transmídia de sentimento, notas de autoridade e <strong>ideias concretas de repropósito de formato</strong> (ex: transformar post de texto do Reddit/Twitter em roteiro de vídeo curto do TikTok/Shorts).
+              Nossa inteligência artificial cruza os dados de todas as redes coletadas para entregar:
+              ressonância entre canais, análise transmídia de sentimento, notas de autoridade e <strong>roteiros de repropósito de formato</strong>.
             </p>
             <button class="btn btn-primary btn-lg" (click)="generateAiAudit()">
-              <span>⚡ Gerar Diagnóstico Omnichannel com IA</span>
+              <app-icon name="zap" [size]="15"></app-icon>
+              <span>Gerar Diagnóstico Omnichannel com IA</span>
             </button>
           </div>
 
@@ -579,14 +594,16 @@ interface PlatformOption {
     }
 
     .search-hero-card {
-      background: var(--bg-surface-elevated, #131d2e);
-      border: 1px solid var(--border-default, #1e293b);
-      border-radius: 12px;
-      padding: 1.5rem;
+      background:
+        radial-gradient(ellipse 60% 70% at 92% 0%, rgba(56, 189, 248, 0.12) 0%, transparent 60%),
+        linear-gradient(180deg, rgba(15, 23, 42, 0.95) 0%, rgba(11, 17, 32, 0.98) 100%);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 16px;
+      padding: 1.6rem 1.85rem;
       display: flex;
       flex-direction: column;
-      gap: 1.25rem;
-      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+      gap: 1.2rem;
+      box-shadow: 0 18px 42px -12px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.05);
     }
 
     .hero-header {
@@ -594,20 +611,43 @@ interface PlatformOption {
       justify-content: space-between;
       align-items: flex-start;
       gap: 1rem;
+      flex-wrap: wrap;
     }
 
     .hero-badge {
-      display: inline-block;
-      font-size: 0.75rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.42rem;
+      font-size: 0.72rem;
       font-weight: 700;
-      color: #60a5fa;
-      background: rgba(96, 165, 250, 0.12);
-      border: 1px solid rgba(96, 165, 250, 0.25);
-      padding: 3px 10px;
-      border-radius: 20px;
-      margin-bottom: 0.5rem;
+      color: #38bdf8;
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      padding: 0.24rem 0.75rem;
+      border-radius: 999px;
+      margin-bottom: 0.6rem;
       text-transform: uppercase;
-      letter-spacing: 0.5px;
+      letter-spacing: 0.05em;
+    }
+
+    .mode-icon-box {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      color: #38bdf8;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .chip-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
     }
 
     .hero-title {
@@ -766,26 +806,28 @@ interface PlatformOption {
 
     .search-icon-prefix {
       position: absolute;
-      left: 12px;
-      font-size: 1.1rem;
+      left: 13px;
+      color: #64748b;
+      display: inline-flex;
+      align-items: center;
       pointer-events: none;
     }
 
     .search-main-input {
       width: 100%;
-      padding: 0.8rem 2.5rem 0.8rem 2.6rem;
-      background: #090e17;
-      border: 1px solid #1e293b;
-      border-radius: 8px;
+      padding: 0.76rem 2.5rem 0.76rem 2.6rem;
+      background: #060a14;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 10px;
       color: #ffffff;
-      font-size: 0.95rem;
+      font-size: 0.92rem;
       outline: none;
-      transition: border-color 0.2s;
+      transition: border-color 0.2s, box-shadow 0.2s;
     }
 
     .search-main-input:focus {
-      border-color: #6366f1;
-      box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.2);
+      border-color: #38bdf8;
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
     }
 
     .clear-btn {

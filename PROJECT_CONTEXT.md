@@ -10,9 +10,12 @@
 O **Argos** é uma plataforma analítica e de inteligência OSINT / Social Listening de alto desempenho:
 - **Backend:** FastAPI (Python 3.12 assíncrono), AnyIO, Pydantic v2, PostgreSQL (com fallback automático para SQLite) e orquestração de jobs em background.
 - **Frontend:** Angular 19 (Standalone Components, Signals, RxJS, Chart.js 4, Dark Theme responsivo com visual gradiente moderno).
-- **Motores de Coleta:**
-  1. **Instagram Profundo:** Apify Actors (Multi-Actor paralelo para perfil, posts, comentários e stories), Meta Graph API Oficial (métricas privadas de 30 dias e Discovery de concorrentes) e Instaloader.
-  2. **Social Listening Transmídia:** YouTube (scrapetube ultrarrápido sem cota de API), Reddit (JSON endpoints sem autenticação), TikTok & Threads (impersonação de TLS Chrome via `curl_cffi` para contornar proteções Cloudflare), Twitter/X e Instagram agregados.
+- **Motores de Coleta & Forense Multi-Formato (v2.0):**
+  1. **Argos OSINT Omni-Hunter (17 Formatos de Entidade):** E-mail (MX/SPF/DMARC/Descartável/OpenPGP/Keybase/HudsonRock/XposedOrNot), Telefone Global (`phonenumbers` + DDD BR + WhatsApp/Telegram/Signal), CNPJ (BrasilAPI/ReceitaWS QSA), CPF (validação matemática + Região Fiscal + Dorks), IPv4/IPv6 (GeoIP/ASN/RDAP/PTR + Shodan InternetDB), ASN/CIDR (RIPEstat BGP), Domínio (DNS completo `dnspython` A/AAAA/MX/NS/TXT/SPF/DMARC/CAA + SSL SANs + OWASP HTTP Security & Tech Stack + RDAP Global & `.br` + crt.sh + Wayback), URL, `@Username` (pegada digital + Linktree), Carteiras Cripto (BTC, ETH/EVM, TRX, SOL), Hashes (MD5/SHA-1/SHA-256 via CIRCL NSRL/MalwareBazaar/ThreatFox), CVE (+ FIRST EPSS), Coordenadas GPS (Nominatim + Satélite/StreetView/SunCalc), CEP BR, MAC (OUI/Randomization) e JWT Offline Decoder.
+  2. **Forense de Arquivos, Mídia & Extração em Lote (`forensics_engine.py`):** Imagens (EXIF/GPS/XMP/dHash/Trailing Bytes), PDFs (metadados/JS/OpenAction/Launch/URIs), Office (`DOCX/XLSX/PPTX/ODF` autoria/VBA/links externos), E-mails (`.eml`/RFC-822 hops `Received`/SPF/DKIM/DMARC/spoofing/anexos), Áudio/Vídeo (`mutagen` + GPS ISO-6709), ZIP/TAR/APK (anti-zip-bomb), JSON/HAR/CSV/SQLite/Logs e Binários PE/ELF — todos gerando Grafo Maltego e relatórios exportáveis em **HTML/PDF, Markdown, JSON, CSV, GraphML e PNG**.
+  3. **Instagram Profundo:** Apify Actors (Multi-Actor paralelo para perfil, posts, comentários e stories), Meta Graph API Oficial (métricas privadas de 30 dias e Discovery de concorrentes) e Instaloader.
+  4. **Social Listening Transmídia:** YouTube (scrapetube ultrarrápido sem cota de API), Reddit (JSON endpoints sem autenticação), TikTok & Threads (impersonação de TLS Chrome via `curl_cffi` para contornar proteções Cloudflare), Twitter/X e Instagram agregados.
+  5. **Servidor MCP v2.0 (`backend/mcp_server.py`):** 19 ferramentas nativas via stdio/JSON-RPC para agentes autônomos.
 - **Camada de Inteligência Artificial:** Diagnóstico com Health Score (0-100), matriz SWOT, análise profunda de copy e formatos, roteiros de ganchos de 3s e CTAs para Reels/TikTok/Shorts, e Consultor Conversacional Interativo. Suporte a Google Gemini (recomendado), OpenRouter, Groq e Ollama.
 
 ---

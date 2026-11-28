@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -28,8 +29,8 @@ if backend_dir not in sys.path:
 from urllib.parse import urlparse
 import anyio
 import httpx
-from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -872,34 +873,32 @@ async def omnichannel_ai_chat(req: OmnichannelAiChatRequest) -> dict:
         raise HTTPException(status_code=502, detail=f"Erro na IA: {e}")
 
 
-# ==========================================
-# Rotas de Inteligência OSINT & Google/DDG Dorking
-# ==========================================
-
-from collectors.osint_collector import OsintCollector, is_safe_url
-
-
-class OsintDorkRequest(BaseModel):
-    query: str = Field(..., min_length=1)
-    preset: str = Field("reputation", pattern="^(reputation|media_kit|press|transmedia|judicial|custom)$")
-    max_results: int = Field(15, ge=1, le=50)
-    custom_dork: Optional[str] = None
-
-
-class BioResolveRequest(BaseModel):
-    url: str = Field(..., min_length=4)
-
-
-class UsernameScanRequest(BaseModel):
-    username: str = Field(..., min_length=1, max_length=60)
-    limit_targets: int = Field(16, ge=1, le=30)
-
-
 # =========================================================================
-# Rotas Oficiais Argos OSINT & Google/DDG Dorking (argos-osint)
+# Rotas Oficiais Argos OSINT, Forense Multi-Formato & Dorking (argos-osint)
 # =========================================================================
 
-from collectors.osint_collector import OsintCollector, is_safe_url
+from collectors.osint_collector import OsintCollector
+from collectors.entity_intel import (
+    check_pwned_password_kanonymity,
+    decode_jwt_token,
+    lookup_asn_or_cidr,
+    lookup_cep_br,
+    lookup_coordinates,
+    lookup_crypto_wallet,
+    lookup_cve_intel,
+    lookup_data_breaches_deep,
+    lookup_file_hash_intel,
+    lookup_ip_geo_asn,
+    lookup_mac_address,
+    validate_cpf,
+)
+from collectors.forensics_engine import (
+    MAX_UPLOAD_BYTES,
+    analyze_bulk_text,
+    analyze_uploaded_file,
+    extract_iocs_from_text,
+)
+from collectors.report_exporter import render_html_dossier, render_markdown_dossier
 
 
 class OsintDorkRequest(BaseModel):
@@ -1207,6 +1206,383 @@ async def argos_ai_assessment(req: ArgosAiAssessmentRequest) -> dict:
     except Exception as exc:
         logger.error(f"Erro na avaliação de IA do Argos: {exc}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Erro na avaliação de IA: {str(exc)}")
+
+
+# =========================================================================
+# Rotas Argos v2.0 — Forense de Arquivos/Mídia, Bulk IOCs, Multi-Formato & Relatórios
+# =========================================================================
+
+class BulkForensicsRequest(BaseModel):
+    raw_text: str = Field(..., min_length=1, max_length=500_000)
+    source_label: str = Field("Lote / Log Bruto", max_length=120)
+    auto_save: bool = True
+
+
+class CryptoLookupRequest(BaseModel):
+    address: str = Field(..., min_length=10, max_length=120)
+
+
+class HashIntelRequest(BaseModel):
+    file_hash: str = Field(..., min_length=32, max_length=128)
+
+
+class CveIntelRequest(BaseModel):
+    cve_id: str = Field(..., min_length=8, max_length=32)
+
+
+class GeoLookupRequest(BaseModel):
+    query: str = Field(..., min_length=4, max_length=100)
+
+
+class AsnCidrRequest(BaseModel):
+    resource: str = Field(..., min_length=3, max_length=64)
+
+
+class TechDecodeRequest(BaseModel):
+    kind: Literal["mac", "jwt", "cpf"]
+    value: str = Field(..., min_length=6, max_length=8192)
+
+
+class BreachCheckRequest(BaseModel):
+    target: str = Field(..., min_length=2, max_length=250)
+    entity_type: str = Field("auto", max_length=32)
+
+
+class PwnedPasswordRequest(BaseModel):
+    password_or_sha1: str = Field(..., min_length=1, max_length=256)
+
+
+class OsintKeysUpdateRequest(BaseModel):
+    keys: dict[str, Optional[str]] = Field(default_factory=dict)
+
+
+class DeepAggregateRequest(BaseModel):
+    query: str = Field(..., min_length=2, max_length=250)
+    entity_type: str = Field("auto", max_length=32)
+
+
+class ReportExportRequest(BaseModel):
+    dossier: dict[str, Any]
+    format: Literal["html", "markdown"] = "html"
+    ai_assessment: Optional[dict[str, Any]] = None
+    analyst_notes: str = ""
+
+
+@app.post("/api/argos/omni-search/async", status_code=202)
+@app.post("/api/osint/omni-search/async", status_code=202)
+async def argos_omni_search_async(req: OmniSearchRequest) -> dict:
+    """Versão assíncrona do Omni-Hunter via JobManager para investigações profundas sem timeout."""
+    if not req.query or not req.query.strip():
+        raise HTTPException(status_code=400, detail="Informe um alvo para investigação.")
+
+    job = await job_manager.create_job(req.model_dump())
+
+    async def _runner():
+        await job_manager.update_status(
+            job.id, JobStatus.RUNNING, f"Disparando Transforms OSINT para '{req.query}'...", log_level="info"
+        )
+        try:
+            dossier = await OsintCollector.omni_investigate(req.query)
+            if req.auto_save:
+                saved = await repository.upsert_osint_case(case_data=dossier, case_id=req.case_id)
+                if saved:
+                    dossier["case_id"] = saved["id"]
+                    dossier["sha256_hash"] = saved["sha256_hash"]
+                    dossier["saved_at"] = saved["updated_at"] or saved["created_at"]
+            await job_manager.finish_job(
+                job.id,
+                result_id=dossier.get("case_id") or job.id,
+                result_data=dossier,
+            )
+        except Exception as exc:
+            logger.error(f"[{job.id}] Falha no Omni-Hunter assíncrono: {exc}", exc_info=True)
+            await job_manager.fail_job(job.id, str(exc))
+
+    task = asyncio.create_task(_runner())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return {
+        "job_id": job.id,
+        "status": "pending",
+        "query": req.query,
+        "status_url": f"/api/jobs/{job.id}",
+    }
+
+
+@app.post("/api/argos/forensics/file")
+@app.post("/api/osint/forensics/file")
+async def argos_forensics_file(
+    file: UploadFile = File(...),
+    check_hash_intel: bool = Form(True),
+    auto_save: bool = Form(True),
+) -> dict:
+    """Analisa forensicamente qualquer formato de arquivo (Imagem/EXIF/GPS, PDF, DOCX/XLSX/PPTX,
+    EML, Áudio/Vídeo, ZIP/APK, SQLite, JSON/HAR/CSV, Logs ou Binários PE/ELF) e gera Grafo Maltego.
+    """
+    try:
+        data = await file.read()
+        if not data:
+            raise HTTPException(status_code=400, detail="Arquivo vazio enviado para análise.")
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail=f"Arquivo excede o limite de {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.")
+
+        result = await analyze_uploaded_file(
+            data=data,
+            filename=file.filename or "artifact.bin",
+            check_hash_threat_intel=check_hash_intel,
+        )
+        if auto_save:
+            saved = await repository.upsert_osint_case(case_data=result)
+            if saved:
+                result["case_id"] = saved["id"]
+                result["saved_at"] = saved["updated_at"] or saved["created_at"]
+        return result
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as exc:
+        logger.error(f"Erro na análise forense de arquivo: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Erro na análise forense: {str(exc)}")
+
+
+@app.post("/api/argos/forensics/bulk")
+@app.post("/api/osint/forensics/bulk")
+async def argos_forensics_bulk(req: BulkForensicsRequest) -> dict:
+    """Extrai e correlaciona automaticamente todos os IOCs/entidades de textos brutos, logs,
+    cabeçalhos de e-mail RFC-822 ou dumps mistos e constrói o grafo de vínculos.
+    """
+    try:
+        result = analyze_bulk_text(req.raw_text, source_label=req.source_label)
+        if req.auto_save:
+            saved = await repository.upsert_osint_case(case_data=result)
+            if saved:
+                result["case_id"] = saved["id"]
+                result["saved_at"] = saved["updated_at"] or saved["created_at"]
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as exc:
+        logger.error(f"Erro na extração em lote de IOCs: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Erro na extração em lote: {str(exc)}")
+
+
+@app.post("/api/argos/crypto-lookup")
+@app.post("/api/osint/crypto-lookup")
+async def argos_crypto_lookup(req: CryptoLookupRequest) -> dict:
+    """Consulta on-chain passiva para carteiras Bitcoin, Ethereum/EVM, Tron e Solana."""
+    return await lookup_crypto_wallet(req.address)
+
+
+@app.post("/api/argos/hash-intel")
+@app.post("/api/osint/hash-intel")
+async def argos_hash_intel(req: HashIntelRequest) -> dict:
+    """Consulta inteligência de ameaças para hashes MD5/SHA-1/SHA-256 (CIRCL NSRL, MalwareBazaar, ThreatFox)."""
+    return await lookup_file_hash_intel(req.file_hash)
+
+
+@app.post("/api/argos/cve-intel")
+@app.post("/api/osint/cve-intel")
+async def argos_cve_intel(req: CveIntelRequest) -> dict:
+    """Consulta metadados oficiais de CVE (CIRCL/NVD) + score preditivo de exploração FIRST EPSS."""
+    return await lookup_cve_intel(req.cve_id)
+
+
+@app.post("/api/argos/geo-lookup")
+@app.post("/api/osint/geo-lookup")
+async def argos_geo_lookup(req: GeoLookupRequest) -> dict:
+    """Geointeligência para coordenadas Lat/Lon (Nominatim + GEOINT) ou CEP brasileiro (BrasilAPI/ViaCEP)."""
+    q = req.query.strip()
+    coord_m = re.match(r"^\s*(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)\s*$", q)
+    if coord_m:
+        return await lookup_coordinates(float(coord_m.group(1)), float(coord_m.group(2)))
+    return await lookup_cep_br(q)
+
+
+@app.post("/api/argos/asn-cidr")
+@app.post("/api/osint/asn-cidr")
+async def argos_asn_cidr(req: AsnCidrRequest) -> dict:
+    """Consulta infraestrutura BGP/RIPEstat para Autonomous Systems (ASxxxx) ou blocos CIDR."""
+    return await lookup_asn_or_cidr(req.resource)
+
+
+@app.post("/api/argos/decode-tech")
+@app.post("/api/osint/decode-tech")
+async def argos_decode_tech(req: TechDecodeRequest) -> dict:
+    """Decodificadores forenses técnicos: MAC Address OUI, JWT Offline e Validador/Região Fiscal CPF."""
+    if req.kind == "mac":
+        return await lookup_mac_address(req.value)
+    if req.kind == "jwt":
+        return decode_jwt_token(req.value)
+    return validate_cpf(req.value)
+
+
+@app.post("/api/argos/breach-check")
+@app.post("/api/osint/breach-check")
+async def argos_breach_check(req: BreachCheckRequest) -> dict:
+    """Auditoria dedicada multi-fonte de Data Breaches, Infostealers e Combo-Lists."""
+    q = req.target.strip()
+    etype = req.entity_type
+    if etype == "auto":
+        etype = OsintCollector.classify_input(q).get("entity_type", "email")
+    return await lookup_data_breaches_deep(q, entity_type=etype)
+
+
+@app.post("/api/argos/pwned-password")
+@app.post("/api/osint/pwned-password")
+async def argos_pwned_password(req: PwnedPasswordRequest) -> dict:
+    """Auditoria segura k-Anonymity de senha ou hash SHA-1 nos +900M registros vazados do HIBP."""
+    try:
+        return await check_pwned_password_kanonymity(req.password_or_sha1)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/argos/keys")
+async def argos_get_byok_keys() -> dict:
+    """Retorna o status mascarado de todas as chaves opcionais de APIs OSINT (BYOK Vault)."""
+    from collectors.deep_osint import get_osint_keys_status
+    return get_osint_keys_status()
+
+
+@app.post("/api/argos/keys")
+async def argos_update_byok_keys(req: OsintKeysUpdateRequest) -> dict:
+    """Configura ou limpa chaves opcionais de APIs OSINT (VirusTotal, URLScan, OTX, Shodan, GitHub, Transparência) em memória."""
+    from collectors.deep_osint import set_osint_keys
+    return set_osint_keys(req.keys)
+
+
+@app.post("/api/argos/deep-agg")
+async def argos_deep_aggregate(req: DeepAggregateRequest) -> dict:
+    """Executa agregação direta de Notícias (Google News/GDELT), Wikidata, Fóruns, Artigos e Diários Oficiais."""
+    from collectors.deep_osint import aggregate_web_intelligence, lookup_brazil_public_records
+    q = req.query.strip()
+    etype = req.entity_type if req.entity_type != "auto" else OsintCollector.classify_input(q).get("entity_type", "entity")
+    web_res, br_res = await asyncio.gather(
+        aggregate_web_intelligence(q, etype),
+        lookup_brazil_public_records(q, etype),
+    )
+    return {
+        "query": q,
+        "entity_type": etype,
+        "web_aggregation": web_res,
+        "brazil_public_intelligence": br_res,
+    }
+
+
+@app.post("/api/argos/export/report")
+@app.post("/api/osint/export/report")
+async def argos_export_report(req: ReportExportRequest) -> Response:
+    """Exporta o dossiê consolidado em HTML forense (pronto para Imprimir/PDF) ou Markdown."""
+    if req.format == "markdown":
+        content = render_markdown_dossier(
+            dossier=req.dossier,
+            ai_assessment=req.ai_assessment,
+            analyst_notes=req.analyst_notes,
+        )
+        return PlainTextResponse(content=content, media_type="text/markdown; charset=utf-8")
+
+    html_content = render_html_dossier(
+        dossier=req.dossier,
+        ai_assessment=req.ai_assessment,
+        analyst_notes=req.analyst_notes,
+    )
+    return Response(content=html_content, media_type="text/html; charset=utf-8")
+
+
+@app.get("/api/argos/capabilities")
+@app.get("/api/osint/capabilities")
+async def argos_capabilities() -> dict:
+    """Matriz operacional viva de formatos suportados, motores forenses e bibliotecas ativas."""
+    def _has_mod(mod_name: str) -> bool:
+        try:
+            __import__(mod_name)
+            return True
+        except Exception:
+            return False
+
+    from collectors.deep_osint import get_osint_keys_status
+    db_health = await database.check_db_health()
+    return {
+        "version": "2.1.0",
+        "status": "operational",
+        "database": db_health,
+        "byok_keys": get_osint_keys_status(),
+        "entity_formats_supported": [
+            "email", "phone", "cnpj", "cpf", "ip", "asn", "cidr", "domain", "url",
+            "username", "crypto", "hash", "cve", "coordinates", "cep", "mac", "jwt", "entity",
+        ],
+        "file_formats_supported": [
+            "JPG/PNG/WebP/TIFF/GIF/BMP/SVG (EXIF/GPS/XMP/dHash)",
+            "PDF (Metadata/JS/OpenAction/URIs/Text)",
+            "DOCX/XLSX/PPTX/ODT/ODS/ODP (Authorship/VBA Macros/External Links)",
+            "EML / Raw RFC-822 Email Headers (Hops/SPF/DKIM/DMARC/Spoofing/Attachments)",
+            "MP3/MP4/MOV/M4A/WAV/FLAC/OGG (Mutagen Tags/Codecs/ISO-6709 GPS)",
+            "ZIP/TAR/GZ/APK (Zip-Bomb Guard/Inventory/Certificates)",
+            "JSON/HAR/CSV/TSV/XML/SQLite/Logs (Structured & IOC Extraction)",
+            "PE/EXE/DLL & ELF Binaries (Static Header & Strings Extraction)",
+        ],
+        "engines": {
+            "dnspython_full_dns": _has_mod("dns"),
+            "pillow_image_exif": _has_mod("PIL"),
+            "pypdf_document_forensics": _has_mod("pypdf"),
+            "openpyxl_excel_forensics": _has_mod("openpyxl"),
+            "mutagen_audio_video": _has_mod("mutagen"),
+            "phonenumbers_global": _has_mod("phonenumbers"),
+            "ddgs_dorking": _has_mod("ddgs"),
+            "curl_cffi_tls": _has_mod("curl_cffi"),
+        },
+        "max_upload_mb": MAX_UPLOAD_BYTES // (1024 * 1024),
+    }
+
+
+# =========================================================================
+# Servir Frontend Angular SPA compilado diretamente em http://127.0.0.1:8000
+# (Mantém compatibilidade total com ng serve na :4200 e Nginx/Docker)
+# =========================================================================
+
+_FRONTEND_DIST_CANDIDATES = [
+    Path(__file__).resolve().parent.parent / "frontend" / "dist" / "argos" / "browser",
+    Path(__file__).resolve().parent.parent / "frontend" / "dist" / "argos",
+]
+
+
+def _get_frontend_dist_dir() -> Optional[Path]:
+    for candidate in _FRONTEND_DIST_CANDIDATES:
+        if (candidate / "index.html").is_file():
+            return candidate.resolve()
+    return None
+
+
+@app.get("/", include_in_schema=False)
+async def serve_spa_root():
+    dist_dir = _get_frontend_dist_dir()
+    if dist_dir:
+        return FileResponse(dist_dir / "index.html")
+    return {
+        "service": "Argos OSINT API",
+        "version": "2.0.0",
+        "docs": "/docs",
+        "hint": "Execute 'npm --prefix frontend run build' ou acesse o dev server em http://localhost:4200",
+    }
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def serve_spa_assets_or_fallback(full_path: str):
+    if full_path.startswith("api/") or full_path == "api" or full_path in ("docs", "redoc", "openapi.json"):
+        raise HTTPException(status_code=404, detail="Endpoint não encontrado.")
+
+    dist_dir = _get_frontend_dist_dir()
+    if not dist_dir:
+        raise HTTPException(status_code=404, detail="Frontend compilado não encontrado.")
+
+    # Proteção contra path traversal
+    target = (dist_dir / full_path).resolve()
+    if target.is_relative_to(dist_dir) and target.is_file():
+        return FileResponse(target)
+
+    return FileResponse(dist_dir / "index.html")
+
 
 
 

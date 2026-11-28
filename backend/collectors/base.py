@@ -2,7 +2,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
 from pydantic import BaseModel, Field
@@ -100,4 +100,4 @@ class MultiSearchResult(BaseModel):
     platform_summaries: dict[str, PlatformSummary] = Field(default_factory=dict)
     posts: list[UnifiedPost] = Field(default_factory=list)
     profiles: list[UnifiedProfile] = Field(default_factory=list)
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())

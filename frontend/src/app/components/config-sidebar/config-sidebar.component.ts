@@ -363,18 +363,24 @@ import { IconComponent } from '../ui/icon/icon.component';
   `,
   styles: [`
     .sidebar {
-      width: 360px;
-      background: var(--bg-surface);
-      border-right: 1px solid var(--border-default);
+      width: 340px;
+      background: linear-gradient(180deg, rgba(15, 23, 42, 0.95) 0%, rgba(11, 17, 32, 0.98) 100%);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-lg);
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
       transition: width var(--transition-normal);
-      z-index: 20;
+      z-index: 15;
+      box-shadow: var(--shadow-md);
+      overflow: hidden;
+      position: sticky;
+      top: 80px;
+      max-height: calc(100vh - 104px);
     }
 
     .sidebar.collapsed {
-      width: 72px;
+      width: 68px;
     }
 
     .sidebar.collapsed .brand-text,
@@ -770,11 +776,11 @@ import { IconComponent } from '../ui/icon/icon.component';
       to { transform: rotate(360deg); }
     }
 
-    @media (max-width: 960px) {
+    @media (max-width: 1120px) {
       .sidebar {
         width: 100%;
-        border-right: none;
-        border-bottom: 1px solid var(--border-default);
+        position: static;
+        max-height: none;
       }
       .sidebar.collapsed {
         width: 100%;

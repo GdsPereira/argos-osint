@@ -26,6 +26,10 @@ import {
   OmniSearchResponse,
   PhoneFootprintResponse,
   OsintCaseSummary,
+  ArgosCapabilitiesResponse,
+  ByokKeysStatusResponse,
+  ThreatIntelResponse,
+  PwnedPasswordResponse,
 } from '../models/osint.model';
 
 @Injectable({
@@ -275,6 +279,87 @@ export class ApiService {
     return this.http.delete<{ id: string; deleted: boolean }>(`${this.baseUrl}/argos/cases/${encodeURIComponent(caseId)}`).pipe(
       catchError(this.handleError)
     );
+  }
+
+  omniSearchAsync(query: string, caseId?: string, autoSave = true): Observable<AsyncStartResponse> {
+    return this.http.post<AsyncStartResponse>(`${this.baseUrl}/argos/omni-search/async`, {
+      query,
+      case_id: caseId,
+      auto_save: autoSave,
+    }).pipe(
+      catchError(this.handleError)
+    );
+  }
+
+  analyzeForensicFile(file: File, checkHashIntel = true, autoSave = true): Observable<OmniSearchResponse> {
+    const formData = new FormData();
+    formData.append('file', file, file.name);
+    formData.append('check_hash_intel', String(checkHashIntel));
+    formData.append('auto_save', String(autoSave));
+    return this.http.post<OmniSearchResponse>(`${this.baseUrl}/argos/forensics/file`, formData).pipe(
+      catchError(this.handleError)
+    );
+  }
+
+  analyzeBulkForensics(rawText: string, sourceLabel = 'Lote / Log Bruto', autoSave = true): Observable<OmniSearchResponse> {
+    return this.http.post<OmniSearchResponse>(`${this.baseUrl}/argos/forensics/bulk`, {
+      raw_text: rawText,
+      source_label: sourceLabel,
+      auto_save: autoSave,
+    }).pipe(
+      catchError(this.handleError)
+    );
+  }
+
+  exportForensicReport(payload: {
+    dossier: any;
+    format: 'html' | 'markdown';
+    ai_assessment?: any;
+    analyst_notes?: string;
+  }): Observable<string> {
+    return this.http.post(`${this.baseUrl}/argos/export/report`, payload, { responseType: 'text' }).pipe(
+      catchError(this.handleError)
+    );
+  }
+
+  getArgosCapabilities(): Observable<ArgosCapabilitiesResponse> {
+    return this.http.get<ArgosCapabilitiesResponse>(`${this.baseUrl}/argos/capabilities`).pipe(
+      catchError(this.handleError)
+    );
+  }
+
+  checkDataBreaches(target: string, entityType = 'auto'): Observable<ThreatIntelResponse> {
+    return this.http.post<ThreatIntelResponse>(`${this.baseUrl}/argos/breach-check`, {
+      target,
+      entity_type: entityType,
+    }).pipe(
+      catchError(this.handleError)
+    );
+  }
+
+  checkPwnedPassword(passwordOrSha1: string): Observable<PwnedPasswordResponse> {
+    return this.http.post<PwnedPasswordResponse>(`${this.baseUrl}/argos/pwned-password`, {
+      password_or_sha1: passwordOrSha1,
+    }).pipe(
+      catchError(this.handleError)
+    );
+  }
+
+  getOsintKeys(): Observable<ByokKeysStatusResponse> {
+    return this.http.get<ByokKeysStatusResponse>(`${this.baseUrl}/argos/keys`).pipe(
+      catchError(this.handleError)
+    );
+  }
+
+  updateOsintKeys(keys: Record<string, string | null>): Observable<ByokKeysStatusResponse> {
+    return this.http.post<ByokKeysStatusResponse>(`${this.baseUrl}/argos/keys`, { keys }).pipe(
+      catchError(this.handleError)
+    );
+  }
+
+  downloadStringAsFile(content: string, filename: string, mimeType: string): void {
+    const blob = new Blob([content], { type: mimeType });
+    this.downloadBlob(blob, filename);
   }
 
 
