@@ -60,10 +60,20 @@ def render_markdown_dossier(
             str(a.get("executive_summary") or ""),
             "",
         ])
+        if a.get("key_findings"):
+            lines.append("### Principais Achados Evidenciados")
+            for kf in a["key_findings"]:
+                lines.append(f"- {kf}")
+            lines.append("")
         if a.get("exposed_vectors"):
             lines.append("### Vetores de Exposição")
             for v in a["exposed_vectors"]:
                 lines.append(f"- {v}")
+            lines.append("")
+        if a.get("mitigation_actions"):
+            lines.append("### Plano de Mitigação & Defesa")
+            for ma in a["mitigation_actions"]:
+                lines.append(f"- {ma}")
             lines.append("")
         if a.get("pivot_recommendations"):
             lines.append("### Recomendações de Pivô")
@@ -97,10 +107,28 @@ def render_markdown_dossier(
             for st in ti["stealers"][:10]:
                 lines.append(f"- **{st.get('computer_name')}** ({st.get('operating_system')}) — Malware: `{st.get('malware_path')}` em {str(st.get('date_compromised') or '')[:10]}")
             lines.append("")
+        dsi = ti.get("domain_stealer_intel")
+        if isinstance(dsi, dict) and int(dsi.get("total_compromised") or 0) > 0:
+            lines.extend([
+                "### Detalhamento Corporativo de Infostealers (HudsonRock Cavalier)",
+                f"- **Total Comprometido:** `{dsi.get('total_compromised')}` (`{dsi.get('employees_compromised', 0)}` colaboradores • `{dsi.get('users_compromised', 0)}` clientes/usuários • `{dsi.get('third_parties_compromised', 0)}` terceiros)",
+                f"- **Último Colaborador Infectado:** `{dsi.get('last_employee_compromised') or 'N/A'}` • **Senhas Fracas:** `{dsi.get('weak_employee_passwords_pct') if dsi.get('weak_employee_passwords_pct') is not None else 'N/A'}%`",
+                f"- **Prova JSON Oficial:** {dsi.get('raw_api_proof_url')}",
+            ])
+            if dsi.get("stealer_families"):
+                fams = ", ".join(f"{f.get('family')} ({f.get('count')})" for f in dsi["stealer_families"][:8])
+                lines.append(f"- **Famílias de Malware:** {fams}")
+            portal_urls = (dsi.get("employees_urls") or [])[:8] + (dsi.get("clients_urls") or [])[:5]
+            if portal_urls:
+                lines.append("- **Portais / URLs de Autenticação Afetados:**")
+                for pu in portal_urls[:10]:
+                    lines.append(f"  - `{pu.get('url')}` — `{pu.get('occurrence')}` ocorrência(s) ({pu.get('type')})")
+            lines.append("")
         if ti.get("sources_audited"):
             lines.append("### Fontes de Vazamento Auditadas")
             for src in ti["sources_audited"]:
-                lines.append(f"- **{src.get('engine')}**: `{str(src.get('status', '')).upper()}` — {src.get('detail')}")
+                proof_str = f" — [Prova JSON]({src['proof_url']})" if src.get("proof_url") else ""
+                lines.append(f"- **{src.get('engine')}**: `{str(src.get('status', '')).upper()}` — {src.get('detail')}{proof_str}")
             lines.append("")
 
     # Inteligência Corporativa BR

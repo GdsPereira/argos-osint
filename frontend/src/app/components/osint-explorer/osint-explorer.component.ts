@@ -944,6 +944,7 @@ interface LiveClassificationPreview {
                       <th>Status da Consulta</th>
                       <th>Registros</th>
                       <th>Diagnóstico Técnico</th>
+                      <th>Validação &amp; Prova Bruta</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -960,9 +961,125 @@ interface LiveClassificationPreview {
                       </td>
                       <td><code>{{ src.hits }}</code></td>
                       <td>{{ src.detail }}</td>
+                      <td>
+                        <div class="kv-inline-act">
+                          <a
+                            *ngIf="src.proof_url"
+                            [href]="src.proof_url"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="btn-mini-act"
+                            title="Abrir resposta JSON oficial diretamente na API da fonte para auditar a prova bruta">
+                            JSON Oficial ↗
+                          </a>
+                          <a
+                            *ngIf="src.portal_url"
+                            [href]="src.portal_url"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="btn-mini-act"
+                            title="Abrir portal oficial para validação cruzada">
+                            Portal Web ↗
+                          </a>
+                        </div>
+                      </td>
                     </tr>
                   </tbody>
                 </table>
+              </div>
+            </div>
+
+            <!-- B2. EVIDÊNCIAS DETALHADAS DE INFOSTEALERS EM DOMÍNIO CORPORATIVO (HUDSONROCK) -->
+            <div class="panel-card border-danger" *ngIf="ti.domain_stealer_intel as dsi">
+              <div class="panel-head">
+                <div>
+                  <h3><app-icon name="alert-triangle" [size]="16" customClass="text-rose"></app-icon> Detalhamento Forense das {{ dsi.total_compromised | number }} Credenciais Comprometidas (HudsonRock)</h3>
+                  <small>Evidências extraídas de logs reais de malwares ladrões de senha (Infostealers) associados ao domínio <strong>{{ ti.target }}</strong>.</small>
+                </div>
+                <a [href]="dsi.raw_api_proof_url" target="_blank" rel="noopener noreferrer" class="btn-export">
+                  <span>Inspecionar Prova JSON Oficial ↗</span>
+                </a>
+              </div>
+
+              <!-- KPIs de Exposição Corporativa -->
+              <div class="kv-strip-grid">
+                <div class="kv-cell">
+                  <span>Funcionários Infectados</span>
+                  <strong class="text-rose">{{ dsi.employees_compromised | number }} contas</strong>
+                </div>
+                <div class="kv-cell">
+                  <span>Usuários / Clientes</span>
+                  <strong class="text-amber">{{ dsi.users_compromised | number }} contas</strong>
+                </div>
+                <div class="kv-cell">
+                  <span>Terceiros / Fornecedores</span>
+                  <strong>{{ dsi.third_parties_compromised | number }} contas</strong>
+                </div>
+                <div class="kv-cell" *ngIf="dsi.last_employee_compromised">
+                  <span>Último Funcionário Infectado</span>
+                  <strong class="text-rose">{{ dsi.last_employee_compromised }}</strong>
+                </div>
+                <div class="kv-cell" *ngIf="dsi.weak_employee_passwords_pct !== null && dsi.weak_employee_passwords_pct !== undefined">
+                  <span>Senhas Corporativas Fracas</span>
+                  <strong class="text-rose">{{ dsi.weak_employee_passwords_pct }}% fracas</strong>
+                </div>
+              </div>
+
+              <!-- Famílias de Malware Detectadas -->
+              <div class="tag-cloud" *ngIf="dsi.stealer_families.length">
+                <span class="strip-label">Malwares Ladrões Identificados:</span>
+                <span class="tag-danger" *ngFor="let mf of dsi.stealer_families">
+                  🦠 {{ mf.family }}: {{ mf.count | number }}
+                </span>
+              </div>
+
+              <!-- Tabela de Sistemas e URLs de Login onde as Senhas Foram Roubadas -->
+              <div *ngIf="dsi.employees_urls.length || dsi.clients_urls.length">
+                <h4 class="sub-table-title">URLs e Portais Internos/SSO Onde as Credenciais Foram Capturadas</h4>
+                <div class="data-table-wrap">
+                  <table class="argos-table">
+                    <thead>
+                      <tr>
+                        <th>Perfil</th>
+                        <th>Endpoint / Portal de Autenticação Afetado</th>
+                        <th>Ocorrências em Logs</th>
+                        <th>Ações de Validação</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr *ngFor="let eu of dsi.employees_urls">
+                        <td><span class="status-pill st-hit">{{ eu.type }}</span></td>
+                        <td><code>{{ eu.url }}</code></td>
+                        <td><strong>{{ eu.occurrence }}x</strong></td>
+                        <td>
+                          <div class="kv-inline-act">
+                            <button type="button" class="btn-mini-pivot" (click)="pivotToTarget(eu.url, true)">⚡ Pivotar URL</button>
+                            <a [href]="eu.url" target="_blank" rel="noopener noreferrer" class="btn-mini-act">Testar Portal ↗</a>
+                          </div>
+                        </td>
+                      </tr>
+                      <tr *ngFor="let cu of dsi.clients_urls | slice:0:8">
+                        <td><span class="status-pill st-warn">{{ cu.type }}</span></td>
+                        <td><code>{{ cu.url }}</code></td>
+                        <td><strong>{{ cu.occurrence }}x</strong></td>
+                        <td>
+                          <div class="kv-inline-act">
+                            <button type="button" class="btn-mini-pivot" (click)="pivotToTarget(cu.url, true)">⚡ Pivotar URL</button>
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Ecossistema SaaS / Terceiros Vinculados nos Mesmos Logs -->
+              <div class="tag-cloud" *ngIf="dsi.third_party_domains.length">
+                <span class="strip-label">Domínios SaaS / Terceiros nos Mesmos Hosts:</span>
+                <span class="piv-pill" *ngFor="let td of dsi.third_party_domains">
+                  <code>{{ td.domain }} ({{ td.occurrence }})</code>
+                  <button type="button" (click)="pivotToTarget(td.domain, true)" title="Pivotar domínio terceiro">⚡</button>
+                </span>
               </div>
             </div>
 
@@ -2088,11 +2205,53 @@ interface LiveClassificationPreview {
              PERSPECTIVA 7: BRIEFING EXECUTIVO IA & OPSEC
              =================================================================== -->
         <section class="perspective-pane" *ngIf="omniResult && activeTab === 'ai'">
+          <!-- Barra de Configuração de Modelo & Regeneração -->
+          <div class="inline-breach-bar">
+            <div class="ibb-label">
+              <app-icon name="sparkles" [size]="15" customClass="text-cyan"></app-icon>
+              <span>Motor de Síntese IA:</span>
+            </div>
+            <select class="add-select-mini" [(ngModel)]="selectedAiModel" aria-label="Selecionar modelo de IA">
+              <option value="gemini-3.5-flash">Gemini 3.5 Flash (Recomendado • Estável &amp; Zero Erro)</option>
+              <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Ultra Rápido &amp; Econômico)</option>
+              <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro (Análise Profunda)</option>
+              <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite</option>
+              <option value="gemma-4-31b-it">Gemma 4 31B IT</option>
+              <option value="">Padrão do Servidor (.env / OpenRouter)</option>
+            </select>
+            <input
+              type="password"
+              class="bp-input"
+              style="max-width: 260px;"
+              [(ngModel)]="customAiToken"
+              placeholder="Chave IA opcional (AIza... / sk-or-... / gsk_...)"
+              aria-label="Chave de API opcional da IA"
+            />
+            <button
+              type="button"
+              class="btn-primary-run"
+              style="padding: 0.42rem 0.9rem; font-size: 0.76rem;"
+              [disabled]="isLoadingAiAssessment"
+              (click)="runAiAssessment()">
+              <app-icon *ngIf="!isLoadingAiAssessment" name="sparkles" [size]="14"></app-icon>
+              <app-icon *ngIf="isLoadingAiAssessment" name="refresh-cw" [size]="14" class="spin"></app-icon>
+              <span>{{ isLoadingAiAssessment ? 'Analisando Dossiê...' : (aiAssessment ? 'Regenerar Relatório IA' : 'Gerar Relatório Executivo IA') }}</span>
+            </button>
+            <button
+              *ngIf="aiAssessment"
+              type="button"
+              class="btn-export"
+              (click)="exportForensicHtml()">
+              <app-icon name="download" [size]="13"></app-icon>
+              <span>Baixar Dossiê + IA (HTML/PDF)</span>
+            </button>
+          </div>
+
           <div class="panel-card" *ngIf="!aiAssessment">
             <div class="ai-empty-cta">
               <app-icon name="sparkles" [size]="28" customClass="text-cyan"></app-icon>
               <h3>Síntese Executiva de Inteligência &amp; Matriz OPSEC por IA</h3>
-              <p>Consolide todos os achados deste dossiê (Data Breaches, Grafo de Vínculos, Infraestrutura e Pegada Digital) em um relatório analítico classificado por TLP com recomendações práticas de pivô e mitigação.</p>
+              <p>Consolide automaticamente Data Breaches, E-mails de Commits, Sócios QSA, Diários Oficiais, Notícias, Infraestrutura e Pegada Digital em um relatório classificado por TLP com achados comprovados, plano de mitigação e próximos pivôs.</p>
               <button
                 type="button"
                 class="btn-primary-run"
@@ -2109,10 +2268,13 @@ interface LiveClassificationPreview {
             <div class="panel-head">
               <div>
                 <h3><app-icon name="sparkles" [size]="16" customClass="text-cyan"></app-icon> Avaliação Executiva de Ameaças, Identidade &amp; OPSEC</h3>
-                <small>Análise automatizada correlacionando os vetores coletados no dossiê.</small>
+                <small>
+                  Processado via <strong>{{ ai.meta['provider'] | uppercase }}</strong> • Modelo <code>{{ ai.meta['model'] }}</code>
+                  <span *ngIf="ai.meta['fallback_triggered']" class="text-amber"> • Fallback automático ativado</span>
+                </small>
               </div>
               <div class="bic-badges">
-                <span class="pill-mini">Confiança: {{ ai.assessment.identity_confidence_score }}%</span>
+                <span class="pill-mini">Confiança Identidade: {{ ai.assessment.identity_confidence_score }}%</span>
                 <span class="status-pill" [class.st-hit]="ai.assessment.opsec_risk_level === 'high' || ai.assessment.opsec_risk_level === 'critical'" [class.st-clean]="ai.assessment.opsec_risk_level === 'low'">
                   OPSEC {{ ai.assessment.opsec_risk_level | uppercase }}
                 </span>
@@ -2127,6 +2289,23 @@ interface LiveClassificationPreview {
                   <strong *ngIf="block.title">{{ block.title }}</strong>
                 </div>
                 <p class="aac-body" [innerHTML]="block.html"></p>
+              </div>
+            </div>
+
+            <!-- Achados-Chave Evidenciados & Mitigação Defensiva -->
+            <div class="two-col-grid mb-2" *ngIf="ai.assessment.key_findings?.length || ai.assessment.mitigation_actions?.length">
+              <div class="sub-box" *ngIf="ai.assessment.key_findings?.length">
+                <h4 class="sub-table-title text-emerald">Principais Achados Evidenciados</h4>
+                <ul class="clean-bullet-list">
+                  <li *ngFor="let kf of ai.assessment.key_findings" [innerHTML]="formatInlineAiText(kf)"></li>
+                </ul>
+              </div>
+
+              <div class="sub-box" *ngIf="ai.assessment.mitigation_actions?.length">
+                <h4 class="sub-table-title text-amber">Plano de Mitigação &amp; Remediação</h4>
+                <ul class="clean-bullet-list">
+                  <li *ngFor="let ma of ai.assessment.mitigation_actions" [innerHTML]="formatInlineAiText(ma)"></li>
+                </ul>
               </div>
             </div>
 
@@ -4150,6 +4329,8 @@ export class OsintExplorerComponent implements OnInit {
   // AI Assessment
   isLoadingAiAssessment = false;
   aiAssessment: ArgosAiAssessmentResponse | null = null;
+  selectedAiModel = 'gemini-3.5-flash';
+  customAiToken = '';
 
   ngOnInit(): void {
     this.fetchSavedCases();
@@ -4833,6 +5014,7 @@ export class OsintExplorerComponent implements OnInit {
         this.currentGraphData = res.entity_graph || null;
         this.investigationTrail = res.pivots_trail || [res.target];
         this.analystNotes = res.analyst_notes || '';
+        this.aiAssessment = res.ai_assessment || null;
         this.activeTab = 'overview';
         this.isLoadingOmni = false;
       },
@@ -4856,6 +5038,9 @@ export class OsintExplorerComponent implements OnInit {
     if (!this.omniResult) return;
     if (this.currentGraphData) {
       this.omniResult.entity_graph = this.currentGraphData;
+    }
+    if (this.aiAssessment) {
+      this.omniResult.ai_assessment = this.aiAssessment;
     }
     this.api.saveOsintCase({
       case_id: this.omniResult.case_id,
@@ -5005,9 +5190,23 @@ export class OsintExplorerComponent implements OnInit {
     this.isLoadingAiAssessment = true;
     this.activeTab = 'ai';
 
-    this.api.getArgosAiAssessment({ dossier: this.omniResult }).subscribe({
+    const payload: { dossier: any; model?: string; token?: string } = {
+      dossier: this.omniResult,
+    };
+    if (this.selectedAiModel) {
+      payload.model = this.selectedAiModel;
+    }
+    if (this.customAiToken.trim()) {
+      payload.token = this.customAiToken.trim();
+    }
+
+    this.api.getArgosAiAssessment(payload).subscribe({
       next: (res) => {
         this.aiAssessment = res;
+        if (this.omniResult) {
+          this.omniResult.ai_assessment = res;
+          this.persistCurrentCase();
+        }
         this.isLoadingAiAssessment = false;
       },
       error: (err: Error) => {

@@ -1631,6 +1631,46 @@ class OsintCollector:
             })
             _add_edge(target_node_id, st_id, "compromised_by_stealer", weight=1.9)
 
+        dom_stealer = threat_intel.get("domain_stealer_intel")
+        if isinstance(dom_stealer, dict) and int(dom_stealer.get("total_compromised") or 0) > 0:
+            ds_hub_id = f"hr_dom_{re.sub(r'[^a-z0-9]', '_', target.lower())[:24]}"
+            _add_node(
+                ds_hub_id,
+                f"HudsonRock: {dom_stealer.get('total_compromised')} credenciais ({dom_stealer.get('employees_compromised', 0)} func.)",
+                "breach",
+                "domain_infostealer_summary",
+                {
+                    "employees": dom_stealer.get("employees_compromised"),
+                    "users": dom_stealer.get("users_compromised"),
+                    "third_parties": dom_stealer.get("third_parties_compromised"),
+                    "last_employee_compromised": dom_stealer.get("last_employee_compromised"),
+                    "url": dom_stealer.get("raw_api_proof_url"),
+                    "pivot_query": target,
+                },
+            )
+            _add_edge(target_node_id, ds_hub_id, "compromised_by_stealer", weight=1.9)
+
+            combined_urls = (dom_stealer.get("employees_urls") or [])[:4] + (dom_stealer.get("clients_urls") or [])[:3]
+            for u_idx, u_item in enumerate(combined_urls[:5]):
+                u_raw = str(u_item.get("url") or "").strip()
+                if not u_raw:
+                    continue
+                u_short = re.sub(r"^https?://", "", u_raw)[:38]
+                u_node_id = f"hr_url_{u_idx}_{re.sub(r'[^a-z0-9]', '_', u_short.lower())[:24]}"
+                _add_node(
+                    u_node_id,
+                    f"SSO/Login Vazado: {u_short} ({u_item.get('occurrence', 0)}x)",
+                    "breach",
+                    "compromised_auth_portal",
+                    {
+                        "url": u_raw,
+                        "occurrences": u_item.get("occurrence", 0),
+                        "portal_type": u_item.get("type", "Corporate"),
+                        "pivot_query": u_raw,
+                    },
+                )
+                _add_edge(ds_hub_id, u_node_id, "leaked_auth_endpoint", weight=1.5)
+
         breach_details_list = threat_intel.get("breach_details") or []
         if breach_details_list:
             for b_item in breach_details_list[:12]:

@@ -1548,6 +1548,8 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
     breach_map: dict[str, dict[str, Any]] = {}
     all_data_classes: set[str] = set()
     stealers: list[dict[str, Any]] = []
+    domain_stealer_intel: Optional[dict[str, Any]] = None
+    domain_stealer_total = 0
     combo_samples: list[dict[str, str]] = []
     combo_total = 0
     sources_audited: list[dict[str, Any]] = []
@@ -1557,10 +1559,10 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
         async def _check_xon() -> None:
             if entity_type != "email":
                 return
+            xon_api_url = f"https://api.xposedornot.com/v1/breach-analytics?email={urllib.parse.quote(clean_target)}"
+            xon_portal = f"https://xposedornot.com/"
             try:
-                r = await client.get(
-                    f"https://api.xposedornot.com/v1/breach-analytics?email={urllib.parse.quote(clean_target)}"
-                )
+                r = await client.get(xon_api_url)
                 if r.status_code == 200:
                     data = r.json() or {}
                     details_list = ((data.get("ExposedBreaches") or {}).get("breaches_details")) or []
@@ -1589,14 +1591,17 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                             "status": "hit",
                             "hits": len(details_list),
                             "detail": f"{len(details_list)} incidente(s) detalhado(s) localizado(s)",
+                            "proof_url": xon_api_url,
+                            "portal_url": xon_portal,
                         })
                         return
-                    # Verifica também retorno simples caso vazio
                     sources_audited.append({
                         "engine": "XposedOrNot Breach Analytics",
                         "status": "clean",
                         "hits": 0,
                         "detail": "Nenhum registro encontrado nesta base",
+                        "proof_url": xon_api_url,
+                        "portal_url": xon_portal,
                     })
                     return
                 elif r.status_code == 404:
@@ -1605,11 +1610,14 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                         "status": "clean",
                         "hits": 0,
                         "detail": "E-mail não consta nos vazamentos indexados",
+                        "proof_url": xon_api_url,
+                        "portal_url": xon_portal,
                     })
                     return
 
                 # Fallback para /v1/check-email
-                r2 = await client.get(f"https://api.xposedornot.com/v1/check-email/{urllib.parse.quote(clean_target)}")
+                xon_fb_url = f"https://api.xposedornot.com/v1/check-email/{urllib.parse.quote(clean_target)}"
+                r2 = await client.get(xon_fb_url)
                 if r2.status_code == 200:
                     raw_b = (r2.json() or {}).get("breaches") or []
                     names: list[str] = []
@@ -1635,6 +1643,8 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                         "status": "hit" if names else "clean",
                         "hits": len(names),
                         "detail": f"{len(names)} vazamento(s) listado(s)",
+                        "proof_url": xon_fb_url,
+                        "portal_url": xon_portal,
                     })
                 else:
                     sources_audited.append({
@@ -1642,6 +1652,8 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                         "status": "clean" if r2.status_code == 404 else "unavailable",
                         "hits": 0,
                         "detail": "Sem registros públicos" if r2.status_code == 404 else f"HTTP {r2.status_code}",
+                        "proof_url": xon_fb_url,
+                        "portal_url": xon_portal,
                     })
             except Exception as exc:
                 sources_audited.append({
@@ -1649,14 +1661,18 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                     "status": "unavailable",
                     "hits": 0,
                     "detail": f"Timeout/indisponível ({type(exc).__name__})",
+                    "proof_url": xon_api_url,
+                    "portal_url": xon_portal,
                 })
 
         # 2. LeakCheck Public API (funciona para e-mail e username sem chave!)
         async def _check_leakcheck() -> None:
             if entity_type not in ("email", "username", "phone"):
                 return
+            lc_api_url = f"https://leakcheck.io/api/public?check={urllib.parse.quote(clean_target)}"
+            lc_portal = "https://leakcheck.io/"
             try:
-                r = await client.get(f"https://leakcheck.io/api/public?check={urllib.parse.quote(clean_target)}")
+                r = await client.get(lc_api_url)
                 if r.status_code == 200:
                     d = r.json() or {}
                     if d.get("success") and int(d.get("found") or 0) > 0:
@@ -1692,6 +1708,8 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                             "status": "hit",
                             "hits": int(d.get("found") or len(srcs)),
                             "detail": f"{int(d.get('found') or len(srcs))} ocorrência(s) em {len(srcs)} fonte(s)",
+                            "proof_url": lc_api_url,
+                            "portal_url": lc_portal,
                         })
                     else:
                         sources_audited.append({
@@ -1699,6 +1717,8 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                             "status": "clean",
                             "hits": 0,
                             "detail": "Nenhuma credencial localizada no índice público",
+                            "proof_url": lc_api_url,
+                            "portal_url": lc_portal,
                         })
                 else:
                     sources_audited.append({
@@ -1706,6 +1726,8 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                         "status": "unavailable",
                         "hits": 0,
                         "detail": f"Limite de taxa pública (HTTP {r.status_code})",
+                        "proof_url": lc_api_url,
+                        "portal_url": lc_portal,
                     })
             except Exception as exc:
                 sources_audited.append({
@@ -1713,25 +1735,29 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                     "status": "unavailable",
                     "hits": 0,
                     "detail": f"Indisponível ({type(exc).__name__})",
+                    "proof_url": lc_api_url,
+                    "portal_url": lc_portal,
                 })
 
         # 3. HudsonRock Cavalier Infostealer Logs (email, username, domain)
         async def _check_hudsonrock() -> None:
+            nonlocal domain_stealer_intel, domain_stealer_total
             hr_map = {
                 "email": f"https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-email?email={urllib.parse.quote(clean_target)}",
                 "username": f"https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-username?username={urllib.parse.quote(clean_target)}",
                 "domain": f"https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-domain?domain={urllib.parse.quote(clean_target)}",
             }
             hr_url = hr_map.get(entity_type)
+            hr_portal = "https://www.hudsonrock.com/threat-intelligence-cybercrime-tools"
             if not hr_url:
                 return
             try:
                 r = await client.get(hr_url)
                 if r.status_code == 200:
                     hr_data = r.json() or {}
-                    raw_st = hr_data.get("stealers") or hr_data.get("data") or []
+                    raw_st = hr_data.get("stealers")
                     if isinstance(raw_st, list) and raw_st:
-                        for st in raw_st[:12]:
+                        for st in raw_st[:15]:
                             if isinstance(st, dict):
                                 stealers.append({
                                     "computer_name": st.get("computer_name") or "Host Infectado",
@@ -1747,15 +1773,81 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                             "engine": "HudsonRock Cavalier (Infostealers)",
                             "status": "hit",
                             "hits": len(stealers),
-                            "detail": f"CRÍTICO: {len(stealers)} log(s) de malware infostealer encontrado(s)",
+                            "detail": f"CRÍTICO: {len(stealers)} máquina(s) infectada(s) por malware infostealer",
+                            "proof_url": hr_url,
+                            "portal_url": hr_portal,
                         })
-                    else:
-                        total_corp = int(hr_data.get("total") or hr_data.get("employees") or 0) if isinstance(hr_data, dict) else 0
+                    elif isinstance(hr_data, dict) and (hr_data.get("total") or hr_data.get("employees") or hr_data.get("users")):
+                        # Resposta rica de Domínio Corporativo (search-by-domain)
+                        emp_cnt = int(hr_data.get("employees") or 0)
+                        usr_cnt = int(hr_data.get("users") or 0)
+                        tp_cnt = int(hr_data.get("third_parties") or 0)
+                        total_corp = int(hr_data.get("total") or (emp_cnt + usr_cnt))
+                        domain_stealer_total = total_corp
+
+                        data_nested = hr_data.get("data") if isinstance(hr_data.get("data"), dict) else {}
+                        emp_urls = [
+                            {"url": u.get("url", ""), "occurrence": int(u.get("occurrence") or 0), "type": u.get("type") or "Employee"}
+                            for u in (data_nested.get("employees_urls") or [])[:15]
+                            if isinstance(u, dict) and u.get("url")
+                        ]
+                        cli_urls = [
+                            {"url": u.get("url", ""), "occurrence": int(u.get("occurrence") or 0), "type": u.get("type") or "Client"}
+                            for u in (data_nested.get("clients_urls") or data_nested.get("all_urls") or [])[:12]
+                            if isinstance(u, dict) and u.get("url")
+                        ]
+
+                        fam_raw = hr_data.get("stealerFamilies") if isinstance(hr_data.get("stealerFamilies"), dict) else {}
+                        families = sorted(
+                            [{"family": k, "count": int(v)} for k, v in fam_raw.items() if k != "total" and isinstance(v, (int, float)) and v > 0],
+                            key=lambda x: x["count"],
+                            reverse=True,
+                        )[:10]
+
+                        emp_pwd = hr_data.get("employeePasswords") if isinstance(hr_data.get("employeePasswords"), dict) else {}
+                        weak_pct = round(
+                            float(((emp_pwd.get("too_weak") or {}).get("perc") or 0))
+                            + float(((emp_pwd.get("weak") or {}).get("perc") or 0)),
+                            1,
+                        ) if emp_pwd else None
+
+                        tp_domains = [
+                            {"domain": td.get("domain", ""), "occurrence": int(td.get("occurrence") or 0)}
+                            for td in (hr_data.get("thirdPartyDomains") or [])[:12]
+                            if isinstance(td, dict) and td.get("domain")
+                        ]
+
+                        domain_stealer_intel = {
+                            "total_compromised": total_corp,
+                            "employees_compromised": emp_cnt,
+                            "users_compromised": usr_cnt,
+                            "third_parties_compromised": tp_cnt,
+                            "last_employee_compromised": str(hr_data.get("last_employee_compromised") or "")[:10],
+                            "last_user_compromised": str(hr_data.get("last_user_compromised") or "")[:10],
+                            "weak_employee_passwords_pct": weak_pct,
+                            "employees_urls": emp_urls,
+                            "clients_urls": cli_urls,
+                            "stealer_families": families,
+                            "third_party_domains": tp_domains,
+                            "raw_api_proof_url": hr_url,
+                        }
+                        all_data_classes.update(["Credenciais Corporativas (SSO/VPN)", "Senhas em Infostealers", "Cookies de Sessão"])
                         sources_audited.append({
                             "engine": "HudsonRock Cavalier (Infostealers)",
-                            "status": "hit" if total_corp > 0 else "clean",
+                            "status": "hit",
                             "hits": total_corp,
-                            "detail": f"{total_corp} credenciais comprometidas por stealer" if total_corp > 0 else "Nenhuma infecção por infostealer registrada",
+                            "detail": f"{total_corp} credenciais ({emp_cnt} funcionários • {usr_cnt} usuários • {tp_cnt} terceiros)",
+                            "proof_url": hr_url,
+                            "portal_url": hr_portal,
+                        })
+                    else:
+                        sources_audited.append({
+                            "engine": "HudsonRock Cavalier (Infostealers)",
+                            "status": "clean",
+                            "hits": 0,
+                            "detail": "Nenhuma infecção por infostealer registrada",
+                            "proof_url": hr_url,
+                            "portal_url": hr_portal,
                         })
                 else:
                     sources_audited.append({
@@ -1763,6 +1855,8 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                         "status": "unavailable",
                         "hits": 0,
                         "detail": f"HTTP {r.status_code}",
+                        "proof_url": hr_url,
+                        "portal_url": hr_portal,
                     })
             except Exception as exc:
                 sources_audited.append({
@@ -1770,6 +1864,8 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                     "status": "unavailable",
                     "hits": 0,
                     "detail": f"Indisponível ({type(exc).__name__})",
+                    "proof_url": hr_url,
+                    "portal_url": hr_portal,
                 })
 
         # 4. ProxyNova COMB (Compilation of Many Breaches) — com mascaramento estrito de senha!
@@ -1777,10 +1873,10 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
             nonlocal combo_total
             if entity_type not in ("email", "username", "domain") or len(clean_target) < 4:
                 return
+            comb_api_url = f"https://api.proxynova.com/combiters?query={urllib.parse.quote(clean_target)}&start=0&limit=12"
+            comb_portal = f"https://www.proxynova.com/tools/comb"
             try:
-                r = await client.get(
-                    f"https://api.proxynova.com/combiters?query={urllib.parse.quote(clean_target)}&start=0&limit=12"
-                )
+                r = await client.get(comb_api_url)
                 if r.status_code == 200:
                     d = r.json() or {}
                     lines = d.get("lines") or []
@@ -1800,6 +1896,8 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                         "status": "hit" if combo_total > 0 else "clean",
                         "hits": combo_total,
                         "detail": f"{combo_total} registro(s) em listas históricas de credenciais" if combo_total > 0 else "Ausente no índice COMB (3.2B registros)",
+                        "proof_url": comb_api_url,
+                        "portal_url": comb_portal,
                     })
             except Exception as exc:
                 sources_audited.append({
@@ -1807,6 +1905,8 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
                     "status": "unavailable",
                     "hits": 0,
                     "detail": f"Indisponível ({type(exc).__name__})",
+                    "proof_url": comb_api_url,
+                    "portal_url": comb_portal,
                 })
 
         await asyncio.gather(_check_xon(), _check_leakcheck(), _check_hudsonrock(), _check_comb(), return_exceptions=True)
@@ -1817,23 +1917,24 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
         reverse=True,
     )
     breach_names = [b["name"] for b in breach_details]
+    effective_stealers_count = len(stealers) if stealers else domain_stealer_total
 
     # Cálculo de Severidade & Score de Exposição (0..100)
     score = 0
-    if stealers:
-        score += 60 + min(len(stealers) * 10, 25)
+    if stealers or domain_stealer_total > 0:
+        score += 60 + min((len(stealers) or max(1, domain_stealer_total // 25)) * 8, 30)
     if breach_details:
         score += 25 + min(len(breach_details) * 8, 45)
     if combo_total > 0:
         score += 30
-    if any(c in all_data_classes for c in ("Senhas", "Senhas em Combo-Lists", "Documentos Oficiais (CPF/RG)")):
+    if any(c in all_data_classes for c in ("Senhas", "Senhas em Combo-Lists", "Credenciais Corporativas (SSO/VPN)", "Documentos Oficiais (CPF/RG)")):
         score += 15
     score = min(score, 100)
 
     risk = "LOW"
-    if score >= 75 or stealers:
+    if score >= 75 or stealers or domain_stealer_total >= 10:
         risk = "CRITICAL"
-    elif score >= 40 or breach_details or combo_total > 0:
+    elif score >= 40 or breach_details or combo_total > 0 or domain_stealer_total > 0:
         risk = "HIGH"
     elif score >= 15:
         risk = "MEDIUM"
@@ -1847,8 +1948,9 @@ async def lookup_data_breaches_deep(target: str, entity_type: str = "email") -> 
         "breaches": breach_names,
         "breach_details": breach_details,
         "exposed_data_classes": sorted(c.strip() for c in all_data_classes if c.strip()),
-        "stealers_found": len(stealers),
+        "stealers_found": effective_stealers_count,
         "stealers": stealers,
+        "domain_stealer_intel": domain_stealer_intel,
         "combo_exposures_count": combo_total,
         "combo_samples": combo_samples,
         "sources_audited": sources_audited,

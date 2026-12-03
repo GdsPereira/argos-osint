@@ -1,0 +1,1010 @@
+package com.argos.netlite.ui.screens
+
+import android.content.Intent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.PersonSearch
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.argos.netlite.model.ConsolidatedAiReport
+import com.argos.netlite.model.MobileCaseDetail
+import com.argos.netlite.ui.theme.ArgosColors
+import com.argos.netlite.ui.theme.MonoFont
+import com.argos.netlite.viewmodel.ArgosViewModel
+import com.argos.netlite.viewmodel.IntelSubTab
+import java.util.Locale
+
+@Composable
+fun IntelScreen(viewModel: ArgosViewModel) {
+    val activeSubTab by viewModel.activeIntelSubTab.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ArgosColors.BgCanvas)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IntelSubTab.entries.forEach { tab ->
+                val selected = activeSubTab == tab
+                FilterChip(
+                    selected = selected,
+                    onClick = { viewModel.selectIntelSubTab(tab) },
+                    label = {
+                        Text(
+                            text = tab.label,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = ArgosColors.AccentCyan.copy(alpha = 0.16f),
+                        selectedLabelColor = ArgosColors.AccentCyan,
+                        containerColor = ArgosColors.BgCard,
+                        labelColor = ArgosColors.TextSecondary
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selected,
+                        borderColor = ArgosColors.BorderSubtle,
+                        selectedBorderColor = ArgosColors.AccentCyan.copy(alpha = 0.55f)
+                    )
+                )
+            }
+        }
+
+        HorizontalDivider(color = ArgosColors.BorderSubtle)
+
+        when (activeSubTab) {
+            IntelSubTab.CASES -> CasesPanel(viewModel)
+            IntelSubTab.INSTAGRAM -> InstagramPanel(viewModel)
+            IntelSubTab.OMNI -> OmniConsolidatedPanel(viewModel)
+        }
+    }
+}
+
+@Composable
+private fun CasesPanel(viewModel: ArgosViewModel) {
+    val selectedCase by viewModel.selectedCase.collectAsState()
+    val isLoadingDetail by viewModel.isLoadingCaseDetail.collectAsState()
+
+    if (isLoadingDetail) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = ArgosColors.AccentCyan)
+        }
+        return
+    }
+
+    val detail = selectedCase
+    if (detail != null) {
+        CaseDetailView(viewModel = viewModel, detail = detail)
+        return
+    }
+
+    val query by viewModel.caseSearchQuery.collectAsState()
+    val cases by viewModel.cases.collectAsState()
+    val isLoading by viewModel.isLoadingCases.collectAsState()
+    val actionMessage by viewModel.caseActionMessage.collectAsState()
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                border = BorderStroke(1.dp, ArgosColors.BorderSubtle),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Casos & Investigações (Servidor)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(
+                                "Lista enxuta sincronizada com o PostgreSQL do Argos.",
+                                color = ArgosColors.TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        IconButton(onClick = { viewModel.loadCases() }, enabled = !isLoading) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar", tint = ArgosColors.AccentCyan)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            ArgosInputField(
+                                value = query,
+                                onValueChange = viewModel::onCaseSearchQueryChange,
+                                label = "Filtrar casos",
+                                placeholder = "alvo, domínio, @user..."
+                            )
+                        }
+                        Button(
+                            onClick = { viewModel.loadCases() },
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ArgosColors.AccentCyan,
+                                contentColor = Color(0xFF04101B)
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        actionMessage?.let { msg ->
+            item {
+                Text(text = msg, color = ArgosColors.AccentAmber, fontSize = 12.sp, fontFamily = MonoFont)
+            }
+        }
+
+        if (isLoading) {
+            item {
+                Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = ArgosColors.AccentCyan)
+                }
+            }
+        } else if (cases.isEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                    border = BorderStroke(1.dp, ArgosColors.BorderSubtle),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = ArgosColors.TextMuted, modifier = Modifier.size(32.dp))
+                        Text("Nenhum caso encontrado", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            "Execute uma busca no Omni-IA ou verifique a URL/Token em Ajustes.",
+                            color = ArgosColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        } else {
+            items(cases, key = { it.id }) { item ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                    border = BorderStroke(1.dp, ArgosColors.BorderSubtle),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.openCase(item.id) }
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = item.title,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            IntelBadge(item.riskLevel, riskColor(item.riskLevel))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IntelBadge(item.entityType.uppercase(), ArgosColors.AccentCyan)
+                            if (item.hasAiReport) {
+                                IntelBadge("IA CONSOLIDADA", ArgosColors.AccentEmerald)
+                            }
+                            Text(
+                                text = "${item.nodesCount} nós • ${item.edgesCount} vínculos",
+                                color = ArgosColors.TextMuted,
+                                fontSize = 11.sp,
+                                fontFamily = MonoFont
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CaseDetailView(viewModel: ArgosViewModel, detail: MobileCaseDetail) {
+    val context = LocalContext.current
+    val isConsolidating by viewModel.isConsolidatingCase.collectAsState()
+    val actionMessage by viewModel.caseActionMessage.collectAsState()
+
+    var notesText by remember(detail.id, detail.analystNotes) { mutableStateOf(detail.analystNotes) }
+    var newPivot by remember(detail.id) { mutableStateOf("") }
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { viewModel.closeCaseDetail() },
+                    border = BorderStroke(1.dp, ArgosColors.BorderDefault)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Casos", fontSize = 12.sp)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IconButton(
+                        onClick = {
+                            viewModel.exportSelectedCaseReport(detail.id) { markdown ->
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Argos Dossiê — ${detail.title}")
+                                    putExtra(Intent.EXTRA_TEXT, markdown)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Compartilhar Relatório Argos"))
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Compartilhar", tint = ArgosColors.AccentCyan)
+                    }
+                    IconButton(onClick = { viewModel.deleteSelectedCase(detail.id) }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Excluir", tint = ArgosColors.AccentRose)
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                border = BorderStroke(1.dp, ArgosColors.AccentCyan.copy(alpha = 0.4f)),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(detail.title, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        IntelBadge(detail.entityType.uppercase(), ArgosColors.AccentCyan)
+                    }
+
+                    Text(
+                        text = "ID: ${detail.id} • Grafo: ${detail.nodesCount} nós / ${detail.edgesCount} arestas",
+                        color = ArgosColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = MonoFont
+                    )
+                    detail.sha256Hash?.let { sha ->
+                        Text(
+                            text = "SHA-256: ${sha.take(24)}...",
+                            color = ArgosColors.AccentEmerald,
+                            fontSize = 11.sp,
+                            fontFamily = MonoFont
+                        )
+                    }
+
+                    if (detail.summaryLines.isNotEmpty()) {
+                        HorizontalDivider(color = ArgosColors.BorderSubtle)
+                        detail.summaryLines.forEach { line ->
+                            Text(text = line, color = ArgosColors.TextPrimary, fontSize = 12.sp, fontFamily = MonoFont)
+                        }
+                    }
+
+                    if (detail.pivotsTrail.isNotEmpty()) {
+                        HorizontalDivider(color = ArgosColors.BorderSubtle)
+                        Text("Trilha de Pivôs", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = ArgosColors.TextSecondary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            detail.pivotsTrail.forEach { pivot ->
+                                IntelBadge(pivot, ArgosColors.AccentIndigo)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Button(
+                onClick = { viewModel.consolidateSelectedCase() },
+                enabled = !isConsolidating,
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = ArgosColors.AccentIndigo, contentColor = Color.White)
+            ) {
+                if (isConsolidating) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                } else {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (isConsolidating) "Consolidando com IA no Servidor..." else if (detail.aiReport != null) "Re-consolidar Relatório por IA" else "Consolidar Relatório por IA",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        actionMessage?.let { msg ->
+            item {
+                Text(text = msg, color = ArgosColors.AccentAmber, fontSize = 12.sp, fontFamily = MonoFont)
+            }
+        }
+
+        detail.aiReport?.let { ai ->
+            item { ConsolidatedAiCard(ai) }
+        }
+
+        if (detail.topFindings.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                    border = BorderStroke(1.dp, ArgosColors.BorderSubtle),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Principais Achados", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        HorizontalDivider(color = ArgosColors.BorderSubtle)
+                        detail.topFindings.forEach { f ->
+                            Text(text = "• $f", color = ArgosColors.TextPrimary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (detail.iocsSummary.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                    border = BorderStroke(1.dp, ArgosColors.BorderSubtle),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("IOCs Extraídos", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        HorizontalDivider(color = ArgosColors.BorderSubtle)
+                        detail.iocsSummary.forEach { ioc ->
+                            Text(text = "• $ioc", color = ArgosColors.AccentCyan, fontSize = 11.sp, fontFamily = MonoFont)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                border = BorderStroke(1.dp, ArgosColors.BorderSubtle),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Notas do Analista & Pivô", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    OutlinedTextField(
+                        value = notesText,
+                        onValueChange = { notesText = it },
+                        label = { Text("Anotações investigativas", fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ArgosColors.AccentCyan,
+                            unfocusedBorderColor = ArgosColors.BorderDefault,
+                            focusedContainerColor = ArgosColors.BgInput,
+                            unfocusedContainerColor = ArgosColors.BgInput,
+                            focusedTextColor = ArgosColors.TextPrimary,
+                            unfocusedTextColor = ArgosColors.TextPrimary
+                        )
+                    )
+                    ArgosInputField(
+                        value = newPivot,
+                        onValueChange = { newPivot = it },
+                        label = "Adicionar Pivô (opcional)",
+                        placeholder = "ex: IP, @handle ou domínio relacionado"
+                    )
+                    Button(
+                        onClick = {
+                            viewModel.saveCaseNotes(detail.id, notesText, newPivot.ifBlank { null })
+                            newPivot = ""
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ArgosColors.AccentEmerald, contentColor = Color(0xFF021A12))
+                    ) {
+                        Text("Salvar Notas no Servidor", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConsolidatedAiCard(report: ConsolidatedAiReport) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+        border = BorderStroke(1.dp, riskColor(report.riskLevel).copy(alpha = 0.65f)),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Relatório Consolidado por IA", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                IntelBadge("${report.riskLevel} • ${report.riskScore}/100", riskColor(report.riskLevel))
+            }
+
+            Text(
+                text = "Confiança: ${report.confidence}",
+                color = ArgosColors.TextMuted,
+                fontSize = 11.sp,
+                fontFamily = MonoFont
+            )
+            HorizontalDivider(color = ArgosColors.BorderSubtle)
+            Text(text = report.executiveSummary, color = ArgosColors.TextPrimary, fontSize = 12.sp)
+
+            if (report.keyFindings.isNotEmpty()) {
+                HorizontalDivider(color = ArgosColors.BorderSubtle)
+                Text("Achados Críticos", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = ArgosColors.AccentCyan)
+                report.keyFindings.forEach { kf ->
+                    Text(text = "• $kf", color = ArgosColors.TextPrimary, fontSize = 12.sp)
+                }
+            }
+
+            if (report.iocs.isNotEmpty()) {
+                HorizontalDivider(color = ArgosColors.BorderSubtle)
+                Text("IOCs Mapeados", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = ArgosColors.AccentAmber)
+                report.iocs.forEach { ioc ->
+                    Text(text = "• $ioc", color = ArgosColors.TextSecondary, fontSize = 11.sp, fontFamily = MonoFont)
+                }
+            }
+
+            if (report.recommendedPivots.isNotEmpty()) {
+                HorizontalDivider(color = ArgosColors.BorderSubtle)
+                Text("Próximos Pivôs Recomendados", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = ArgosColors.AccentEmerald)
+                report.recommendedPivots.forEach { p ->
+                    Text(text = "→ $p", color = ArgosColors.TextPrimary, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstagramPanel(viewModel: ArgosViewModel) {
+    val username by viewModel.instagramUsername.collectAsState()
+    val scan by viewModel.instagramScan.collectAsState()
+    val reports by viewModel.instagramReports.collectAsState()
+    val isLoadingReports by viewModel.isLoadingInstagramReports.collectAsState()
+    val chatMessages by viewModel.instagramChatMessages.collectAsState()
+    val isSendingChat by viewModel.isSendingInstagramChat.collectAsState()
+
+    var chatInput by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        if (reports.isEmpty() && !isLoadingReports) {
+            viewModel.loadInstagramReports()
+        }
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                border = BorderStroke(1.dp, ArgosColors.AccentCyan.copy(alpha = 0.4f)),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Instagram Scan (Execução no Servidor)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "Coleta, métricas e análise rodam 100% no servidor Argos; apenas KPIs e Top Posts trafegam para o app.",
+                        color = ArgosColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    ArgosInputField(
+                        value = username,
+                        onValueChange = viewModel::onInstagramUsernameChange,
+                        label = "Perfil do Instagram",
+                        placeholder = "@usuario"
+                    )
+                    Button(
+                        onClick = { viewModel.startInstagramScan() },
+                        enabled = !scan.isRunning,
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ArgosColors.AccentCyan, contentColor = Color(0xFF04101B))
+                    ) {
+                        if (scan.isRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF04101B))
+                        } else {
+                            Icon(Icons.Rounded.PersonSearch, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (scan.isRunning) scan.statusLabel else "Iniciar Scan Instagram",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        scan.error?.let { err ->
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                    border = BorderStroke(1.dp, ArgosColors.AccentRose.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(text = err, color = ArgosColors.AccentRose, fontSize = 12.sp, modifier = Modifier.padding(14.dp))
+                }
+            }
+        }
+
+        scan.summary?.let { summary ->
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                    border = BorderStroke(1.dp, ArgosColors.AccentEmerald.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("@${summary.username}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = ArgosColors.AccentCyan)
+                                if (summary.fullName.isNotBlank()) {
+                                    Text(summary.fullName, color = ArgosColors.TextSecondary, fontSize = 12.sp)
+                                }
+                            }
+                            IntelBadge(
+                                String.format(Locale.US, "ENG %.2f%%", summary.engagementRate),
+                                ArgosColors.AccentEmerald
+                            )
+                        }
+
+                        if (summary.biography.isNotBlank()) {
+                            Text(summary.biography, color = ArgosColors.TextSecondary, fontSize = 12.sp)
+                        }
+
+                        HorizontalDivider(color = ArgosColors.BorderSubtle)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            KpiBox("Seguidores", "${summary.followers}")
+                            KpiBox("Seguindo", "${summary.following}")
+                            KpiBox("Posts", "${summary.postsCount}")
+                            KpiBox("Média Likes", String.format(Locale.US, "%.0f", summary.avgLikes))
+                        }
+
+                        if (summary.topPosts.isNotEmpty()) {
+                            HorizontalDivider(color = ArgosColors.BorderSubtle)
+                            Text("Top Posts", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            summary.topPosts.forEach { post ->
+                                Surface(
+                                    color = ArgosColors.BgElevated,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(post.mediaType, color = ArgosColors.AccentCyan, fontSize = 10.sp, fontFamily = MonoFont)
+                                            Text("❤ ${post.likes}  💬 ${post.comments}", color = ArgosColors.TextSecondary, fontSize = 11.sp, fontFamily = MonoFont)
+                                        }
+                                        if (post.caption.isNotBlank()) {
+                                            Text(post.caption, color = ArgosColors.TextPrimary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = { viewModel.runInstagramAiDiagnose() },
+                            enabled = !scan.isGeneratingAi,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = ArgosColors.AccentIndigo, contentColor = Color.White)
+                        ) {
+                            if (scan.isGeneratingAi) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                            } else {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (scan.isGeneratingAi) "Gerando Diagnóstico IA..." else "Gerar Diagnóstico Estratégico IA", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            scan.aiDiagnosis?.let { diag ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                        border = BorderStroke(1.dp, ArgosColors.AccentIndigo.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Diagnóstico IA — @${summary.username}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            HorizontalDivider(color = ArgosColors.BorderSubtle)
+                            Text(diag, color = ArgosColors.TextPrimary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            // Chat IA contextualizado por report_id no servidor
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                    border = BorderStroke(1.dp, ArgosColors.BorderSubtle),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Chat Investigativo IA (por report_id)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        chatMessages.forEach { msg ->
+                            val isUser = msg.role == "user"
+                            Surface(
+                                color = if (isUser) ArgosColors.AccentCyan.copy(alpha = 0.14f) else ArgosColors.BgElevated,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "${if (isUser) "Você" else "Argos IA"}: ${msg.content}",
+                                    color = ArgosColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                ArgosInputField(
+                                    value = chatInput,
+                                    onValueChange = { chatInput = it },
+                                    label = "Perguntar sobre @${summary.username}",
+                                    placeholder = "ex: padrão de horários ou riscos OPSEC?"
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    val q = chatInput
+                                    chatInput = ""
+                                    viewModel.sendInstagramChatMessage(q)
+                                },
+                                enabled = !isSendingChat && chatInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = ArgosColors.AccentCyan, contentColor = Color(0xFF04101B))
+                            ) {
+                                if (isSendingChat) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF04101B))
+                                } else {
+                                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Enviar", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (reports.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Relatórios Salvos no Servidor", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ArgosColors.TextSecondary)
+                    IconButton(onClick = { viewModel.loadInstagramReports() }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar", tint = ArgosColors.AccentCyan, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            items(reports, key = { it.id }) { rep ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                    border = BorderStroke(1.dp, ArgosColors.BorderSubtle),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.selectInstagramReport(rep.id) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("@${rep.username}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ArgosColors.AccentCyan)
+                            Text(
+                                "${rep.followers} seg • ${rep.postsCount} posts",
+                                color = ArgosColors.TextMuted,
+                                fontSize = 11.sp,
+                                fontFamily = MonoFont
+                            )
+                        }
+                        IntelBadge(String.format(Locale.US, "%.2f%%", rep.engagementRate), ArgosColors.AccentEmerald)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OmniConsolidatedPanel(viewModel: ArgosViewModel) {
+    val query by viewModel.omniQuery.collectAsState()
+    val state by viewModel.omniState.collectAsState()
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                border = BorderStroke(1.dp, ArgosColors.AccentCyan.copy(alpha = 0.4f)),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Omni-Hunter + Consolidação Server-Side", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "Executa transforms no servidor, salva no PostgreSQL e consolida o briefing via case_id.",
+                        color = ArgosColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    ArgosInputField(
+                        value = query,
+                        onValueChange = viewModel::onOmniQueryChange,
+                        label = "Entidade ou Alvo OSINT",
+                        placeholder = "e-mail, IP, domínio, CNPJ, CPF, @user, CVE, hash..."
+                    )
+                    Button(
+                        onClick = { viewModel.runOmniHunter() },
+                        enabled = !state.isRunning,
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ArgosColors.AccentCyan, contentColor = Color(0xFF04101B))
+                    ) {
+                        if (state.isRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF04101B))
+                        } else {
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (state.isRunning) state.statusLabel else "Investigar no Servidor",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        state.error?.let { err ->
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                    border = BorderStroke(1.dp, ArgosColors.AccentRose.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(text = err, color = ArgosColors.AccentRose, fontSize = 12.sp, modifier = Modifier.padding(14.dp))
+                }
+            }
+        }
+
+        if (state.summaryLines.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                    border = BorderStroke(1.dp, ArgosColors.AccentEmerald.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(state.query, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            IntelBadge(state.entityType.uppercase(), ArgosColors.AccentCyan)
+                        }
+                        state.caseId?.let { cid ->
+                            Text(
+                                "Caso Salvo: $cid • ${state.graphNodesCount} nós / ${state.graphEdgesCount} arestas",
+                                color = ArgosColors.AccentEmerald,
+                                fontSize = 11.sp,
+                                fontFamily = MonoFont
+                            )
+                        }
+                        HorizontalDivider(color = ArgosColors.BorderSubtle)
+                        state.summaryLines.forEach { line ->
+                            Text(text = line, color = ArgosColors.TextPrimary, fontSize = 12.sp, fontFamily = MonoFont)
+                        }
+
+                        if (!state.caseId.isNullOrBlank() || state.rawDossierJson != null) {
+                            Button(
+                                onClick = { viewModel.requestOmniAiDossier() },
+                                enabled = !state.isGeneratingAi,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = ArgosColors.AccentIndigo, contentColor = Color.White)
+                            ) {
+                                if (state.isGeneratingAi) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                } else {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (state.isGeneratingAi) "Consolidando com IA..." else "Consolidar Relatório por IA",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        state.consolidatedReport?.let { consolidated ->
+            item { ConsolidatedAiCard(consolidated) }
+        } ?: state.aiBriefing?.let { briefing ->
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                    border = BorderStroke(1.dp, ArgosColors.AccentIndigo.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Briefing IA", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            state.aiRiskLevel?.let { IntelBadge(it, ArgosColors.AccentAmber) }
+                        }
+                        HorizontalDivider(color = ArgosColors.BorderSubtle)
+                        Text(text = briefing, color = ArgosColors.TextPrimary, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KpiBox(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = ArgosColors.TextPrimary, fontFamily = MonoFont)
+        Text(label, fontSize = 10.sp, color = ArgosColors.TextMuted)
+    }
+}
+
+@Composable
+private fun IntelBadge(text: String, color: Color) {
+    Surface(
+        color = color.copy(alpha = 0.16f),
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.4f))
+    ) {
+        Text(
+            text = text,
+            color = color,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = MonoFont,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+        )
+    }
+}
+
+private fun riskColor(risk: String): Color {
+    return when (risk.trim().uppercase()) {
+        "CRITICAL", "HIGH" -> ArgosColors.AccentRose
+        "MEDIUM" -> ArgosColors.AccentAmber
+        "LOW" -> ArgosColors.AccentEmerald
+        else -> ArgosColors.TextMuted
+    }
+}

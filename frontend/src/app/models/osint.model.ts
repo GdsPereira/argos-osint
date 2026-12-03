@@ -255,7 +255,9 @@ export interface ArgosAiAssessmentData {
   executive_summary: string;
   identity_confidence_score: number;
   opsec_risk_level: 'low' | 'medium' | 'high' | 'critical';
+  key_findings?: string[];
   exposed_vectors: string[];
+  mitigation_actions?: string[];
   tlp_classification: 'TLP:CLEAR' | 'TLP:AMBER' | 'TLP:RED';
   pivot_recommendations: string[];
 }
@@ -593,6 +595,23 @@ export interface BreachSourceAudit {
   status: 'hit' | 'clean' | 'checked' | 'unavailable' | string;
   hits: number;
   detail: string;
+  proof_url?: string;
+  portal_url?: string;
+}
+
+export interface DomainStealerIntel {
+  total_compromised: number;
+  employees_compromised: number;
+  users_compromised: number;
+  third_parties_compromised: number;
+  last_employee_compromised?: string;
+  last_user_compromised?: string;
+  weak_employee_passwords_pct?: number | null;
+  employees_urls: Array<{ url: string; occurrence: number; type: string }>;
+  clients_urls: Array<{ url: string; occurrence: number; type: string }>;
+  stealer_families: Array<{ family: string; count: number }>;
+  third_party_domains: Array<{ domain: string; occurrence: number }>;
+  raw_api_proof_url: string;
 }
 
 export interface BreachVerificationPortal {
@@ -614,6 +633,7 @@ export interface ThreatIntelResponse {
   risk_score?: number;
   stealers_found: number;
   stealers: StealerExposure[];
+  domain_stealer_intel?: DomainStealerIntel | null;
   breaches_found: number;
   breaches: string[];
   breach_details?: BreachDetailItem[];
@@ -793,6 +813,7 @@ export interface OmniSearchResponse {
   sha256_hash?: string;
   saved_at?: string;
   analyst_notes?: string | null;
+  ai_assessment?: ArgosAiAssessmentResponse | null;
   pivots_trail?: string[];
   query: string;
   target: string;

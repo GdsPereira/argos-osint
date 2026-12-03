@@ -27,10 +27,11 @@ if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
 from urllib.parse import urlparse
+import hmac
 import anyio
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -89,10 +90,52 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Argos OSINT API - Threat Intelligence & Reconnaissance", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:4200", "http://127.0.0.1:4200"],
+    allow_origins=[
+        "http://localhost:4200",
+        "http://127.0.0.1:4200",
+        "https://argos-api.gabesp.com.br",
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def argos_api_token_auth_middleware(request: Request, call_next):
+    """Middleware opcional de blindagem por Token (Bearer ou X-API-Key / X-Argos-Token).
+    Quando ARGOS_API_TOKEN está definido no ambiente, exige autenticação em todas as rotas /api/*
+    (exceto OPTIONS e /api/health para healthcheck interno do container).
+    """
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    path = request.url.path
+    if path == "/api/health":
+        return await call_next(request)
+
+    expected_token = os.getenv("ARGOS_API_TOKEN", "").strip()
+    if expected_token and (path.startswith("/api/") or path == "/api"):
+        auth_header = request.headers.get("authorization", "").strip()
+        bearer_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        api_key_header = (
+            request.headers.get("x-api-key", "").strip()
+            or request.headers.get("x-argos-token", "").strip()
+        )
+        candidate = bearer_token or api_key_header
+        if not candidate or not hmac.compare_digest(candidate, expected_token):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Acesso não autorizado. Token ARGOS_API_TOKEN inválido ou ausente."},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    return await call_next(request)
+
+
+@app.get("/api/health", include_in_schema=False)
+async def healthcheck() -> dict:
+    """Healthcheck leve para Docker/Orquestração sem expor configurações ou segredos."""
+    return {"status": "ok", "service": "argos-backend"}
 
 Source = Literal["apify", "insta", "own", "discovery"]
 
@@ -139,6 +182,8 @@ async def config() -> dict:
         },
         "ai_config": ai_service.get_ai_config(),
         "database": db_health,
+        "auth_enabled": bool(os.getenv("ARGOS_API_TOKEN", "").strip()),
+        "version": "2.1.0",
     }
 
 
@@ -1203,9 +1248,11 @@ async def argos_ai_assessment(req: ArgosAiAssessmentRequest) -> dict:
             token=req.token,
             fallback_token=req.fallback_token,
         )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as exc:
         logger.error(f"Erro na avaliação de IA do Argos: {exc}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Erro na avaliação de IA: {str(exc)}")
+        raise HTTPException(status_code=502, detail=f"Erro na avaliação de IA: {str(exc)}")
 
 
 # =========================================================================
@@ -1534,6 +1581,11 @@ async def argos_capabilities() -> dict:
         },
         "max_upload_mb": MAX_UPLOAD_BYTES // (1024 * 1024),
     }
+
+
+from mobile_routes import router as mobile_router
+
+app.include_router(mobile_router)
 
 
 # =========================================================================

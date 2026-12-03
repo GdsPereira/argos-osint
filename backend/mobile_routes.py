@@ -1,0 +1,564 @@
+"""Router BFF Mobile (/api/mobile/*) — Thin-Client Server-Offload para Argos Mobile & AGY MCP.
+
+Executa coleta, consolidação por IA e exportação integralmente no servidor,
+retornando apenas projeções JSON enxutas e paginadas por ID.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from typing import Any, Literal, Optional
+
+from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, Field
+
+import ai_service
+import repository
+from collectors.report_exporter import render_html_dossier, render_markdown_dossier
+
+logger = logging.getLogger("argos.mobile")
+
+router = APIRouter(prefix="/api/mobile", tags=["mobile"])
+
+
+# ==========================================
+# Schemas de Requisição Enxutos
+# ==========================================
+
+class MobileCaseNotesPatch(BaseModel):
+    analyst_notes: Optional[str] = None
+    add_pivot: Optional[str] = None
+
+
+class MobileInstagramScanRequest(BaseModel):
+    username: str = Field(..., min_length=1)
+    max_posts: int = Field(12, ge=1, le=100)
+    mode: Literal["auto", "apify", "insta", "own", "discovery"] = "auto"
+    with_comments: bool = False
+
+
+class MobileInstagramChatRequest(BaseModel):
+    message: str = Field(..., min_length=1)
+    history: list[dict[str, str]] = Field(default_factory=list)
+
+
+# ==========================================
+# Helpers de Projeção Enxuta (Zero Bloat)
+# ==========================================
+
+def _extract_case_meta_from_summary(case_item: dict[str, Any]) -> tuple[str, bool]:
+    """Extrai risk_level e has_ai_report se já disponíveis no resumo."""
+    risk = str(case_item.get("risk_level") or "UNKNOWN").upper()
+    has_ai = bool(case_item.get("has_ai_report"))
+    return risk, has_ai
+
+
+async def _enrich_cases_metadata(case_ids: list[str]) -> dict[str, tuple[str, bool]]:
+    """Consulta leve no banco apenas para extrair risk_level e has_ai_report sem retornar case_data."""
+    if not case_ids:
+        return {}
+    try:
+        from sqlalchemy import select
+        from database import get_db_session
+        from models import OsintCaseModel
+
+        out: dict[str, tuple[str, bool]] = {}
+        async with get_db_session() as session:
+            stmt = select(OsintCaseModel.id, OsintCaseModel.case_data).where(OsintCaseModel.id.in_(case_ids))
+            res = await session.execute(stmt)
+            for cid, cdata in res.all():
+                if not isinstance(cdata, dict):
+                    continue
+                mob_ai = cdata.get("mobile_ai_report")
+                legacy_ai = cdata.get("ai_assessment")
+                if isinstance(mob_ai, dict) and mob_ai.get("executive_summary"):
+                    out[cid] = (str(mob_ai.get("risk_level") or "MEDIUM").upper(), True)
+                elif isinstance(legacy_ai, dict) and legacy_ai:
+                    inner = legacy_ai.get("assessment") if isinstance(legacy_ai.get("assessment"), dict) else legacy_ai
+                    out[cid] = (str(inner.get("opsec_risk_level") or "MEDIUM").upper(), True)
+                else:
+                    ti = cdata.get("threat_intelligence") or {}
+                    risk = str(ti.get("risk_level") or "LOW").upper() if ti else "UNKNOWN"
+                    out[cid] = (risk, False)
+        return out
+    except Exception:
+        return {}
+
+
+def _project_case_detail(case_id: str, case_data: dict[str, Any]) -> dict[str, Any]:
+    """Projeta um dossiê completo salvo no banco em um resumo enxuto para leitura móvel."""
+    distilled = ai_service.distill_osint_dossier(case_data)
+    target = str(case_data.get("target") or case_data.get("query") or case_data.get("root_query") or case_id)
+    entity_type = str(case_data.get("entity_type") or distilled.get("tipo_entidade") or "entity")
+    title = str(case_data.get("title") or f"Caso OSINT: {target}")
+
+    graph = case_data.get("entity_graph") or case_data.get("graph") or {}
+    nodes_count = int(graph.get("total_nodes") or len(graph.get("nodes") or []))
+    edges_count = int(graph.get("total_edges") or len(graph.get("edges") or graph.get("links") or []))
+
+    summary_lines: list[str] = [f"Alvo: {target} ({entity_type.upper()})"]
+    if nodes_count > 0:
+        summary_lines.append(f"Grafo: {nodes_count} nós e {edges_count} vínculos")
+
+    raw_summary = case_data.get("summary")
+    if isinstance(raw_summary, dict):
+        for k, v in list(raw_summary.items())[:8]:
+            if v is not None and str(v).strip() and str(v) != "null":
+                summary_lines.append(f"{k}: {str(v)[:140]}")
+
+    top_findings: list[str] = []
+    raw_findings = case_data.get("findings")
+    if isinstance(raw_findings, list):
+        for item in raw_findings[:12]:
+            if isinstance(item, dict):
+                lbl = item.get("title") or item.get("label") or item.get("source") or "Achado"
+                det = item.get("detail") or item.get("value") or item.get("url") or ""
+                top_findings.append(f"{lbl}: {str(det)[:140]}".strip(": "))
+            elif isinstance(item, str) and item.strip():
+                top_findings.append(item.strip()[:160])
+
+    # Complementa achados e IOCs a partir dos módulos destilados caso findings brutos estejam vazios
+    ti = distilled.get("ameacas_e_vazamentos") or {}
+    if ti:
+        breaches = int(ti.get("vazamentos") or 0)
+        stealers = int(ti.get("infostealers") or 0)
+        if breaches > 0 or stealers > 0:
+            top_findings.append(
+                f"Exposição: {breaches} vazamentos e {stealers} infostealers (Risco {ti.get('risco_credenciais', 'LOW')})"
+            )
+        for bd in (ti.get("detalhes_vazamentos") or [])[:4]:
+            if isinstance(bd, dict) and bd.get("nome"):
+                top_findings.append(f"Breach: {bd['nome']} ({bd.get('data') or 's/d'})")
+
+    infra = distilled.get("infraestrutura_e_recon") or {}
+    iocs_summary: list[str] = []
+    for ip in (infra.get("dns_a") or [])[:5]:
+        iocs_summary.append(f"IP: {ip}")
+    for sub in (infra.get("subdominios_amostra") or [])[:5]:
+        iocs_summary.append(f"Subdomínio: {sub}")
+    for host in (infra.get("shodan_hosts") or [])[:4]:
+        if isinstance(host, dict) and host.get("ip"):
+            iocs_summary.append(f"Host: {host['ip']} portas={host.get('ports') or []}")
+
+    ff = case_data.get("file_forensics") or {}
+    if isinstance(ff, dict) and ff.get("hashes"):
+        sha = (ff.get("hashes") or {}).get("sha256")
+        if sha:
+            iocs_summary.append(f"SHA-256 Arquivo: {sha}")
+        by_type = (ff.get("iocs") or {}).get("by_type") or {}
+        if isinstance(by_type, dict):
+            for ioc_type, vals in list(by_type.items())[:5]:
+                if isinstance(vals, list) and vals:
+                    iocs_summary.append(f"{ioc_type} ({len(vals)}): {', '.join(str(x) for x in vals[:3])}")
+
+    # Inclui resumo do AI report se já existir
+    ai_report = case_data.get("mobile_ai_report")
+    if not isinstance(ai_report, dict):
+        legacy_ai = case_data.get("ai_assessment")
+        if isinstance(legacy_ai, dict):
+            inner = legacy_ai.get("assessment") if isinstance(legacy_ai.get("assessment"), dict) else legacy_ai
+            if inner.get("executive_summary"):
+                ai_report = {
+                    "risk_level": str(inner.get("opsec_risk_level") or "MEDIUM").upper(),
+                    "risk_score": int(inner.get("identity_confidence_score") or 50),
+                    "executive_summary": str(inner.get("executive_summary") or ""),
+                    "key_findings": (inner.get("key_findings") or [])[:8],
+                    "iocs": (inner.get("exposed_vectors") or [])[:12],
+                    "recommended_pivots": (inner.get("pivot_recommendations") or [])[:6],
+                    "confidence": "HIGH",
+                    "generated_at": case_data.get("saved_at"),
+                }
+
+    return {
+        "id": case_id,
+        "title": title,
+        "entity_type": entity_type,
+        "sha256_hash": case_data.get("sha256_hash"),
+        "nodes_count": nodes_count,
+        "edges_count": edges_count,
+        "summary_lines": summary_lines[:15],
+        "top_findings": top_findings[:12],
+        "iocs_summary": iocs_summary[:15],
+        "analyst_notes": case_data.get("analyst_notes") or "",
+        "pivots_trail": case_data.get("pivots_trail") or [target],
+        "ai_report": ai_report,
+        "updated_at": case_data.get("updated_at") or case_data.get("saved_at"),
+    }
+
+
+def _project_instagram_summary(analysis: dict[str, Any]) -> dict[str, Any]:
+    """Projeta uma análise completa do Instagram em KPIs + Top 5 posts para mobile."""
+    info = analysis.get("info") or {}
+    summary = analysis.get("summary") or {}
+    raw_posts = analysis.get("top_posts") or analysis.get("posts") or []
+
+    top_posts: list[dict[str, Any]] = []
+    for p in raw_posts[:5]:
+        if not isinstance(p, dict):
+            continue
+        caption = str(p.get("legenda") or p.get("caption") or "").strip().replace("\n", " ")
+        top_posts.append({
+            "shortcode": str(p.get("shortcode") or ""),
+            "caption": caption[:140],
+            "likes": int(p.get("curtidas") if p.get("curtidas") is not None else (p.get("likes") or 0)),
+            "comments": int(p.get("comentarios") if p.get("comentarios") is not None else (p.get("comments") or 0)),
+            "media_type": str(p.get("tipo") or p.get("media_type") or "post"),
+            "timestamp": p.get("data") or p.get("timestamp"),
+        })
+
+    ai_rep = analysis.get("ai_report") or {}
+    ai_summary = str(ai_rep.get("executive_summary") or "").strip() if isinstance(ai_rep, dict) else ""
+
+    return {
+        "id": analysis.get("id") or analysis.get("db_id") or "",
+        "username": str(info.get("username") or "").lstrip("@"),
+        "full_name": str(info.get("nome_completo") or info.get("full_name") or ""),
+        "biography": str(info.get("biografia") or info.get("biography") or "")[:240],
+        "followers": int(info.get("seguidores") or info.get("followers") or 0),
+        "following": int(info.get("seguindo") or info.get("following") or 0),
+        "posts_count": int(info.get("posts") or info.get("posts_count") or len(analysis.get("posts") or [])),
+        "engagement_rate": float(summary.get("taxa_engajamento") or 0.0),
+        "avg_likes": float(summary.get("media_curtidas") or 0.0),
+        "avg_comments": float(summary.get("media_comentarios") or 0.0),
+        "top_posts": top_posts,
+        "ai_summary": ai_summary or None,
+        "created_at": analysis.get("db_saved_at") or analysis.get("created_at"),
+    }
+
+
+# ==========================================
+# Endpoints de Casos & Investigação OSINT
+# ==========================================
+
+@router.get("/cases")
+async def mobile_list_cases(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    q: str = Query(""),
+) -> list[dict[str, Any]]:
+    """Lista enxuta e paginada de Casos OSINT salvos no servidor."""
+    fetch_limit = min(max(limit + offset + (50 if q.strip() else 0), limit + offset), 200)
+    raw_cases = await repository.list_osint_cases(limit=fetch_limit)
+
+    needle = q.strip().lower()
+    if needle:
+        raw_cases = [
+            c for c in raw_cases
+            if needle in str(c.get("title") or "").lower()
+            or needle in str(c.get("root_query") or "").lower()
+            or needle in str(c.get("entity_type") or "").lower()
+        ]
+
+    sliced = raw_cases[offset: offset + limit]
+    meta_map = await _enrich_cases_metadata([str(c.get("id") or "") for c in sliced if c.get("id")])
+
+    results: list[dict[str, Any]] = []
+    for c in sliced:
+        cid = str(c.get("id") or "")
+        risk_default, has_ai_default = _extract_case_meta_from_summary(c)
+        risk_level, has_ai_report = meta_map.get(cid, (risk_default, has_ai_default))
+        results.append({
+            "id": cid,
+            "title": c.get("title") or f"Caso OSINT: {c.get('root_query', cid)}",
+            "entity_type": c.get("entity_type") or "entity",
+            "risk_level": risk_level,
+            "nodes_count": int(c.get("total_nodes") or 0),
+            "edges_count": int(c.get("total_edges") or 0),
+            "has_ai_report": has_ai_report,
+            "updated_at": c.get("updated_at") or c.get("created_at"),
+        })
+    return results
+
+
+@router.get("/cases/{case_id}")
+async def mobile_get_case(case_id: str) -> dict[str, Any]:
+    """Retorna visão resumida de um caso específico sem trafegar grafos ou payloads brutos."""
+    case_data = await repository.get_osint_case_by_id(case_id)
+    if not case_data:
+        raise HTTPException(status_code=404, detail="Caso de investigação não encontrado.")
+    return _project_case_detail(case_id, case_data)
+
+
+@router.patch("/cases/{case_id}/notes")
+async def mobile_patch_case_notes(case_id: str, req: MobileCaseNotesPatch) -> dict[str, Any]:
+    """Atualiza notas do analista e/ou trilha de pivôs de um caso no servidor."""
+    case_data = await repository.get_osint_case_by_id(case_id)
+    if not case_data:
+        raise HTTPException(status_code=404, detail="Caso de investigação não encontrado.")
+
+    notes = req.analyst_notes if req.analyst_notes is not None else case_data.get("analyst_notes")
+    trail = list(case_data.get("pivots_trail") or [])
+    if req.add_pivot and req.add_pivot.strip():
+        pivot = req.add_pivot.strip()
+        if pivot not in trail:
+            trail.append(pivot)
+
+    updated = await repository.upsert_osint_case(
+        case_data=case_data,
+        case_id=case_id,
+        title=case_data.get("title"),
+        pivots_trail=trail,
+        analyst_notes=notes,
+    )
+    if not updated:
+        raise HTTPException(status_code=500, detail="Falha ao atualizar notas do caso.")
+
+    case_data["analyst_notes"] = notes
+    case_data["pivots_trail"] = trail
+    return _project_case_detail(case_id, case_data)
+
+
+@router.delete("/cases/{case_id}")
+async def mobile_delete_case(case_id: str) -> dict[str, Any]:
+    """Remove um caso do banco de dados do servidor."""
+    deleted = await repository.delete_osint_case(case_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Caso não encontrado ou já excluído.")
+    return {"deleted": True, "id": case_id}
+
+
+@router.post("/cases/{case_id}/consolidate")
+async def mobile_consolidate_case(case_id: str) -> dict[str, Any]:
+    """Consolida o caso direto do banco via IA e persiste o relatório estruturado no servidor."""
+    case_data = await repository.get_osint_case_by_id(case_id)
+    if not case_data:
+        raise HTTPException(status_code=404, detail="Caso de investigação não encontrado.")
+
+    case_record = {
+        "id": case_id,
+        "title": case_data.get("title") or f"Caso OSINT: {case_data.get('query') or case_id}",
+        "root_query": case_data.get("query") or case_data.get("target") or "",
+        "entity_type": case_data.get("entity_type") or "entity",
+        "analyst_notes": case_data.get("analyst_notes") or "",
+        "pivots_trail": case_data.get("pivots_trail") or [],
+        "case_data": case_data,
+    }
+    ai_report = await ai_service.consolidate_case_report(case_record)
+
+    case_data["mobile_ai_report"] = ai_report
+    await repository.upsert_osint_case(
+        case_data=case_data,
+        case_id=case_id,
+        title=case_data.get("title"),
+        pivots_trail=case_data.get("pivots_trail"),
+        analyst_notes=case_data.get("analyst_notes"),
+    )
+
+    return {
+        "case_id": case_id,
+        "ai_report": ai_report,
+    }
+
+
+@router.get("/cases/{case_id}/export")
+async def mobile_export_case(
+    case_id: str,
+    format: Literal["md", "html"] = Query("md"),
+) -> Response:
+    """Exporta o dossiê consolidado (incluindo relatório IA) em Markdown ou HTML pronto para compartilhamento."""
+    case_data = await repository.get_osint_case_by_id(case_id)
+    if not case_data:
+        raise HTTPException(status_code=404, detail="Caso de investigação não encontrado.")
+
+    analyst_notes = str(case_data.get("analyst_notes") or "")
+    ai_assessment = case_data.get("ai_assessment")
+    mob_ai = case_data.get("mobile_ai_report")
+
+    if not ai_assessment and isinstance(mob_ai, dict):
+        ai_assessment = {
+            "assessment": {
+                "tlp_classification": "TLP:AMBER",
+                "opsec_risk_level": str(mob_ai.get("risk_level") or "MEDIUM").lower(),
+                "identity_confidence_score": int(mob_ai.get("risk_score") or 50),
+                "executive_summary": mob_ai.get("executive_summary") or "",
+                "key_findings": mob_ai.get("key_findings") or [],
+                "exposed_vectors": mob_ai.get("iocs") or [],
+                "pivot_recommendations": mob_ai.get("recommended_pivots") or [],
+            }
+        }
+
+    if format == "md":
+        content = render_markdown_dossier(
+            dossier=case_data,
+            ai_assessment=ai_assessment if isinstance(ai_assessment, dict) else None,
+            analyst_notes=analyst_notes,
+        )
+        return PlainTextResponse(content=content, media_type="text/markdown; charset=utf-8")
+
+    html_content = render_html_dossier(
+        dossier=case_data,
+        ai_assessment=ai_assessment if isinstance(ai_assessment, dict) else None,
+        analyst_notes=analyst_notes,
+    )
+    return Response(content=html_content, media_type="text/html; charset=utf-8")
+
+
+# ==========================================
+# Endpoints de Instagram Scan & IA por ID
+# ==========================================
+
+@router.post("/instagram/scan", status_code=202)
+async def mobile_instagram_scan(req: MobileInstagramScanRequest) -> dict[str, Any]:
+    """Dispara scan assíncrono de perfil Instagram no servidor e retorna job_id leve."""
+    import main as app_main
+
+    clean_user = req.username.strip().lstrip("@")
+    if not clean_user:
+        raise HTTPException(status_code=400, detail="Informe um @username válido.")
+
+    if req.mode == "auto":
+        selected_source = "apify" if os.getenv("APIFY_TOKEN", "").strip() else "insta"
+    else:
+        selected_source = req.mode
+
+    analyze_req = app_main.AnalyzeRequest(
+        source=selected_source,
+        username=clean_user,
+        max_posts=req.max_posts,
+        with_comments=req.with_comments,
+    )
+    job_resp = await app_main.analyze_async(analyze_req)
+    return {
+        "job_id": job_resp["job_id"],
+        "status": job_resp.get("status", "queued"),
+        "source": selected_source,
+        "username": clean_user,
+    }
+
+
+@router.get("/instagram/jobs/{job_id}")
+async def mobile_instagram_job_status(job_id: str) -> dict[str, Any]:
+    """Polling enxuto do job de scan Instagram: retorna resumo compacto ao concluir."""
+    import main as app_main
+
+    job = await app_main.job_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job não encontrado.")
+
+    status_val = job.status.value
+    if status_val == "completed":
+        result = job.result or {}
+        report_id = result.get("id") or result.get("db_id") or ""
+        return {
+            "job_id": job.id,
+            "status": "completed",
+            "progress": job.progress,
+            "report_id": report_id,
+            "summary": _project_instagram_summary(result),
+        }
+
+    if status_val in ("failed", "cancelled"):
+        return {
+            "job_id": job.id,
+            "status": status_val,
+            "progress": job.progress,
+            "error": job.error or "Job não concluído.",
+        }
+
+    return {
+        "job_id": job.id,
+        "status": status_val,
+        "progress": job.progress,
+    }
+
+
+@router.get("/instagram/reports")
+async def mobile_list_instagram_reports(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> list[dict[str, Any]]:
+    """Lista enxuta de relatórios do Instagram salvos no PostgreSQL."""
+    rows = await repository.list_analyses(limit=limit, offset=offset)
+    return [
+        {
+            "id": r.get("id"),
+            "username": r.get("username"),
+            "full_name": r.get("full_name") or "",
+            "followers": int(r.get("followers") or 0),
+            "following": int(r.get("following") or 0),
+            "posts_count": int(r.get("posts_count") or 0),
+            "engagement_rate": float(r.get("engagement_rate") or 0.0),
+            "avg_likes": float(r.get("avg_likes") or 0.0),
+            "avg_comments": float(r.get("avg_comments") or 0.0),
+            "has_ai_reports": bool(r.get("has_ai_reports")),
+            "created_at": r.get("created_at"),
+        }
+        for r in rows
+    ]
+
+
+@router.get("/instagram/reports/{report_id}")
+async def mobile_get_instagram_report(report_id: str) -> dict[str, Any]:
+    """Retorna resumo enxuto (KPIs + Top 5 posts + IA) de um relatório do Instagram por ID."""
+    analysis = await repository.get_analysis_by_id(report_id)
+    if not analysis:
+        raise HTTPException(status_code=404, detail="Relatório do Instagram não encontrado.")
+    projected = _project_instagram_summary(analysis)
+    if isinstance(analysis.get("ai_report"), dict):
+        projected["ai_diagnosis"] = analysis["ai_report"]
+    return projected
+
+
+@router.post("/instagram/reports/{report_id}/ai-diagnose")
+async def mobile_instagram_ai_diagnose(report_id: str) -> dict[str, Any]:
+    """Gera diagnóstico estratégico de IA direto pelo report_id salvo no servidor."""
+    analysis = await repository.get_analysis_by_id(report_id)
+    if not analysis:
+        raise HTTPException(status_code=404, detail="Relatório do Instagram não encontrado.")
+
+    try:
+        diagnosis = await ai_service.generate_diagnosis(analysis_data=analysis, focus="general")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.error(f"Erro no diagnóstico IA mobile para {report_id}: {exc}", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Erro ao gerar diagnóstico IA: {exc}")
+
+    username = (analysis.get("info") or {}).get("username") or ""
+    meta = diagnosis.get("meta") or {}
+    try:
+        await repository.save_ai_report(
+            username=username,
+            focus="general",
+            provider=meta.get("provider") or ai_service.get_ai_config().get("provider", ""),
+            model=meta.get("model") or ai_service.get_ai_config().get("model", ""),
+            diagnosis_data=diagnosis,
+            analysis_id=report_id,
+        )
+    except Exception as db_err:
+        logger.warning(f"Aviso ao persistir diagnóstico IA mobile: {db_err}")
+
+    return {
+        "report_id": report_id,
+        "health_score": diagnosis.get("health_score"),
+        "executive_summary": diagnosis.get("executive_summary") or "",
+        "quick_wins": (diagnosis.get("quick_wins") or [])[:5],
+        "swot": diagnosis.get("swot") or {},
+        "meta": meta,
+    }
+
+
+@router.post("/instagram/reports/{report_id}/ai-chat")
+async def mobile_instagram_ai_chat(report_id: str, req: MobileInstagramChatRequest) -> dict[str, Any]:
+    """Chat consultor IA contextualizado pelo report_id salvo no servidor (sem upload de análise)."""
+    analysis = await repository.get_analysis_by_id(report_id)
+    if not analysis:
+        raise HTTPException(status_code=404, detail="Relatório do Instagram não encontrado.")
+
+    messages = list(req.history[-10:]) + [{"role": "user", "content": req.message.strip()}]
+    try:
+        res = await ai_service.chat_with_profile(analysis_data=analysis, messages=messages)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.error(f"Erro no chat IA mobile para {report_id}: {exc}", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Erro no chat IA: {exc}")
+
+    meta = res.get("meta") or {}
+    return {
+        "report_id": report_id,
+        "reply": res.get("reply") or "",
+        "provider": meta.get("provider") or "",
+        "model": meta.get("model") or "",
+    }

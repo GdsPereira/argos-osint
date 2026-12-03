@@ -181,3 +181,18 @@ $RECYCLE.BIN/
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+
+# ------------------------------------------------------------------------------
+# 8. ANDROID / MOBILE (Argos Net Lite)
+# ------------------------------------------------------------------------------
+mobile/.gradle/
+mobile/.kotlin/
+mobile/build/
+mobile/app/build/
+mobile/local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore

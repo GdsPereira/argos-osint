@@ -1,8 +1,9 @@
-"""Servidor MCP Nativo do Argos OSINT v2.0 (argos-osint).
+"""Servidor MCP Nativo do Argos OSINT v2.1 (argos-osint).
 
 Permite que o AGY (Antigravity CLI / IDE / Agentes Autônomos) execute todas as
-ferramentas de inteligência em fontes abertas (OSINT) e forense multi-formato via
-Model Context Protocol (stdio/JSON-RPC).
+ferramentas de inteligência em fontes abertas (OSINT), forense multi-formato e
+operações conectadas ao servidor remoto Argos (Casos, Instagram Scan e Consolidação IA)
+via Model Context Protocol (stdio/JSON-RPC).
 
 Execução:
     python backend/mcp_server.py
@@ -12,9 +13,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 # Adiciona o diretório backend ao sys.path para importações locais
 backend_dir = str(Path(__file__).resolve().parent)
@@ -49,7 +53,71 @@ from collectors.forensics_engine import (
 )
 
 SERVER_NAME = "argos-osint"
-SERVER_VERSION = "2.0.0"
+SERVER_VERSION = "2.1.0"
+
+
+def _get_remote_config() -> tuple[str, dict[str, str]]:
+    """Lê configuração do servidor Argos remoto a partir de variáveis de ambiente."""
+    base_url = os.getenv("ARGOS_SERVER_URL", "").strip().rstrip("/")
+    headers = {
+        "User-Agent": f"Argos-MCP/{SERVER_VERSION}",
+        "Accept": "application/json",
+    }
+    api_token = os.getenv("ARGOS_API_TOKEN", "").strip()
+    if api_token:
+        headers["Authorization"] = f"Bearer {api_token}"
+        headers["X-API-Key"] = api_token
+
+    cf_id = os.getenv("CF_ACCESS_CLIENT_ID", "").strip()
+    cf_secret = os.getenv("CF_ACCESS_CLIENT_SECRET", "").strip()
+    if cf_id and cf_secret:
+        headers["CF-Access-Client-Id"] = cf_id
+        headers["CF-Access-Client-Secret"] = cf_secret
+
+    return base_url, headers
+
+
+async def _remote_request(
+    method: str,
+    path: str,
+    params: dict[str, Any] | None = None,
+    json_body: dict[str, Any] | None = None,
+    timeout: float = 45.0,
+) -> Any:
+    """Executa requisição HTTP autenticada ao Router /api/mobile/* do servidor Argos."""
+    base_url, headers = _get_remote_config()
+    if not base_url:
+        return {
+            "error": (
+                "ARGOS_SERVER_URL não configurada no ambiente MCP. "
+                "Defina ARGOS_SERVER_URL (ex: https://argos-api.gabesp.com.br) e ARGOS_API_TOKEN "
+                "na configuração MCP do AGY para operar conectado ao servidor."
+            ),
+            "configured": False,
+        }
+
+    url = f"{base_url}{path}"
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        resp = await client.request(
+            method=method.upper(),
+            url=url,
+            params=params,
+            json=json_body,
+            headers=headers,
+        )
+        if resp.status_code in (301, 302, 303, 307, 308):
+            loc = resp.headers.get("location", "")
+            raise RuntimeError(
+                f"Redirecionamento inesperado ({resp.status_code} -> {loc}). "
+                "Verifique CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET."
+            )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Erro HTTP {resp.status_code} em {path}: {resp.text[:300]}")
+
+        ctype = resp.headers.get("content-type", "")
+        if "application/json" in ctype:
+            return resp.json()
+        return {"content": resp.text, "content_type": ctype}
 
 # Catálogo oficial de ferramentas MCP do Argos OSINT v2.0
 TOOLS_CATALOG: list[dict[str, Any]] = [
@@ -284,6 +352,98 @@ TOOLS_CATALOG: list[dict[str, Any]] = [
             "required": ["target"],
         },
     },
+    {
+        "name": "argos_list_cases",
+        "description": "Lista casos de investigação OSINT salvos no PostgreSQL do servidor Argos (payload enxuto com risco e status de IA).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "description": "Quantidade máxima de casos (padrão 20).", "default": 20},
+                "query": {"type": "string", "description": "Filtro opcional por título, alvo ou tipo de entidade.", "default": ""},
+            },
+        },
+    },
+    {
+        "name": "argos_get_case",
+        "description": "Obtém o resumo estruturado de um caso específico no servidor Argos (achados, IOCs, notas, pivôs e relatório IA).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "case_id": {"type": "string", "description": "ID do caso no servidor Argos."},
+            },
+            "required": ["case_id"],
+        },
+    },
+    {
+        "name": "argos_update_case_notes",
+        "description": "Atualiza as notas do analista e/ou registra um novo pivô investigativo em um caso no servidor.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "case_id": {"type": "string", "description": "ID do caso no servidor Argos."},
+                "analyst_notes": {"type": "string", "description": "Texto atualizado das notas do analista."},
+                "add_pivot": {"type": "string", "description": "Novo pivô/indicador opcional para anexar à trilha."},
+            },
+            "required": ["case_id"],
+        },
+    },
+    {
+        "name": "argos_consolidate_case_ai",
+        "description": "Executa consolidação de relatório por IA direto no servidor para um case_id e salva o briefing estruturado (risco, achados, IOCs, pivôs).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "case_id": {"type": "string", "description": "ID do caso no servidor Argos."},
+            },
+            "required": ["case_id"],
+        },
+    },
+    {
+        "name": "argos_export_case_report",
+        "description": "Exporta o relatório consolidado de um caso em Markdown ou HTML forense pronto para compartilhamento.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "case_id": {"type": "string", "description": "ID do caso no servidor Argos."},
+                "format": {"type": "string", "enum": ["md", "html"], "default": "md", "description": "Formato de exportação."},
+            },
+            "required": ["case_id"],
+        },
+    },
+    {
+        "name": "argos_instagram_scan",
+        "description": "Dispara um scan assíncrono de perfil Instagram no servidor Argos, aguarda a conclusão e retorna apenas KPIs e Top Posts.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "username": {"type": "string", "description": "Nome de usuário do Instagram (@handle)."},
+                "max_posts": {"type": "integer", "description": "Quantidade máxima de posts (padrão 12).", "default": 12},
+            },
+            "required": ["username"],
+        },
+    },
+    {
+        "name": "argos_instagram_reports",
+        "description": "Lista relatórios de análises do Instagram persistidos no banco do servidor Argos.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "description": "Quantidade máxima de relatórios (padrão 20).", "default": 20},
+            },
+        },
+    },
+    {
+        "name": "argos_instagram_ai_chat",
+        "description": "Consulta a IA do servidor sobre um relatório de Instagram salvo (por report_id) sem reenviar os dados do perfil.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "report_id": {"type": "string", "description": "ID do relatório de Instagram salvo no servidor."},
+                "message": {"type": "string", "description": "Pergunta ou instrução analítica para a IA."},
+            },
+            "required": ["report_id", "message"],
+        },
+    },
 ]
 
 
@@ -384,6 +544,90 @@ async def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, An
             include_reputation=arguments.get("include_reputation", True),
             include_press=arguments.get("include_press", True),
             include_media_kit=arguments.get("include_media_kit", True),
+        )
+
+    elif name == "argos_list_cases":
+        res = await _remote_request(
+            "GET",
+            "/api/mobile/cases",
+            params={
+                "limit": int(arguments.get("limit", 20)),
+                "q": str(arguments.get("query", "")),
+            },
+        )
+        return {"cases": res} if isinstance(res, list) else res
+
+    elif name == "argos_get_case":
+        cid = str(arguments.get("case_id", "")).strip()
+        if not cid:
+            raise ValueError("Informe 'case_id'.")
+        return await _remote_request("GET", f"/api/mobile/cases/{cid}")
+
+    elif name == "argos_update_case_notes":
+        cid = str(arguments.get("case_id", "")).strip()
+        if not cid:
+            raise ValueError("Informe 'case_id'.")
+        body: dict[str, Any] = {}
+        if "analyst_notes" in arguments and arguments["analyst_notes"] is not None:
+            body["analyst_notes"] = str(arguments["analyst_notes"])
+        if arguments.get("add_pivot"):
+            body["add_pivot"] = str(arguments["add_pivot"])
+        return await _remote_request("PATCH", f"/api/mobile/cases/{cid}/notes", json_body=body)
+
+    elif name == "argos_consolidate_case_ai":
+        cid = str(arguments.get("case_id", "")).strip()
+        if not cid:
+            raise ValueError("Informe 'case_id'.")
+        return await _remote_request("POST", f"/api/mobile/cases/{cid}/consolidate", timeout=90.0)
+
+    elif name == "argos_export_case_report":
+        cid = str(arguments.get("case_id", "")).strip()
+        if not cid:
+            raise ValueError("Informe 'case_id'.")
+        fmt = str(arguments.get("format", "md")).lower()
+        if fmt not in ("md", "html"):
+            fmt = "md"
+        return await _remote_request("GET", f"/api/mobile/cases/{cid}/export", params={"format": fmt})
+
+    elif name == "argos_instagram_scan":
+        username = str(arguments.get("username", "")).strip().lstrip("@")
+        if not username:
+            raise ValueError("Informe 'username'.")
+        max_posts = int(arguments.get("max_posts", 12))
+        started = await _remote_request(
+            "POST",
+            "/api/mobile/instagram/scan",
+            json_body={"username": username, "max_posts": max_posts, "mode": "auto"},
+        )
+        if not isinstance(started, dict) or not started.get("job_id"):
+            return started
+
+        job_id = str(started["job_id"])
+        for _ in range(40):
+            await asyncio.sleep(1.5)
+            status_res = await _remote_request("GET", f"/api/mobile/instagram/jobs/{job_id}")
+            if isinstance(status_res, dict) and status_res.get("status") in ("completed", "failed", "cancelled"):
+                return status_res
+        return {"job_id": job_id, "status": "running", "message": "Scan em execução no servidor; consulte novamente mais tarde."}
+
+    elif name == "argos_instagram_reports":
+        res = await _remote_request(
+            "GET",
+            "/api/mobile/instagram/reports",
+            params={"limit": int(arguments.get("limit", 20))},
+        )
+        return {"reports": res} if isinstance(res, list) else res
+
+    elif name == "argos_instagram_ai_chat":
+        rid = str(arguments.get("report_id", "")).strip()
+        msg = str(arguments.get("message", "")).strip()
+        if not rid or not msg:
+            raise ValueError("Informe 'report_id' e 'message'.")
+        return await _remote_request(
+            "POST",
+            f"/api/mobile/instagram/reports/{rid}/ai-chat",
+            json_body={"message": msg, "history": []},
+            timeout=60.0,
         )
 
     else:

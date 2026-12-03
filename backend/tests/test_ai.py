@@ -151,10 +151,45 @@ def test_ai_chat_success_mocked(client):
 
 def test_detect_provider_from_key_openrouter():
     assert ai_service.detect_provider_from_key("sk-or-v1-abcdef123456") == "openrouter"
+    assert ai_service.detect_provider_from_key("gsk_abcdef123456") == "groq"
     assert ai_service.detect_provider_from_key("sk-abcdef123456") == "openai"
     assert ai_service.detect_provider_from_key("AQ.Ab8xyz") == "gemini"
     assert ai_service.detect_provider_from_key("AIzaSyTestKey") == "gemini"
     assert ai_service.detect_provider_from_key("") is None
+
+
+def test_distill_osint_dossier_includes_all_v21_modules():
+    dossier = {
+        "target": "analista@empresa.com.br",
+        "entity_type": "email",
+        "entity_label": "E-mail",
+        "transforms_executed": ["Breach Check", "Deep Identity"],
+        "entity_graph": {"total_nodes": 12, "total_edges": 14},
+        "threat_intelligence": {
+            "risk_level": "HIGH",
+            "risk_score": 72,
+            "breaches_found": 2,
+            "exposed_data_classes": ["E-mails", "Senhas"],
+            "breach_details": [{"name": "Dropbox", "date": "2012", "data_classes": ["Senhas"], "password_risk": "exposed"}],
+            "stealers": [],
+            "combo_exposures_count": 3,
+            "sources_audited": [{"engine": "XposedOrNot", "status": "hit", "hits": 2}],
+        },
+        "identity_deep_intelligence": {
+            "commit_emails": [{"email": "analista@empresa.com.br", "name": "Analista", "source": "repo"}],
+            "profiles_extracted": [{"platform": "GitHub", "handle": "analista", "display_name": "Analista"}],
+            "verified_proofs": [{"platform": "GITHUB", "identity": "analista", "url": "https://github.com/analista"}],
+        },
+        "brazil_public_intelligence": {
+            "official_gazettes": [{"territory_name": "São Paulo", "state_code": "SP", "date": "2026-01-10", "excerpt": "Contrato"}],
+            "federal_sanctions": [],
+        },
+    }
+    distilled = ai_service.distill_osint_dossier(dossier)
+    assert distilled["vazamentos_e_credenciais"]["total_breaches"] == 2
+    assert "Senhas" in distilled["vazamentos_e_credenciais"]["dados_expostos"]
+    assert len(distilled["identidade_e_pegada"]["commits_emails_revelados"]) == 1
+    assert len(distilled["corporativo_e_registros_publicos_br"]["diarios_oficiais_municipais"]) == 1
 
 
 def test_get_ai_config_detects_openrouter_fallback():

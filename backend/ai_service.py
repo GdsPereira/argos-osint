@@ -8,18 +8,27 @@ import json
 import logging
 import os
 import re
+import time
 from typing import Any, Optional
 
 import httpx
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 logger = logging.getLogger("argos.ai")
 
-DEFAULT_GEMINI_MODEL = "gemma-4-31b-it"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
 DEFAULT_OPENROUTER_MODEL = "google/gemini-2.0-flash-001"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+
+# Circuit-breaker em memória para evitar repetir chamadas em modelos com erro 503/429/404
+_UNHEALTHY_GEMINI_MODELS: dict[str, float] = {}
+_UNHEALTHY_COOLDOWN_SECS = 600.0
+_LAST_GEMINI_MODEL_USED: Optional[str] = None
 
 
 def _ensure_env() -> None:
@@ -58,6 +67,9 @@ def detect_provider_from_key(key: str) -> Optional[str]:
     # Google Gemini: novo formato AQ.Ab8... ou legado AIzaSy...
     if k.startswith("AQ.") or k.startswith("AIzaSy"):
         return "gemini"
+    # Groq Cloud: gsk_...
+    if k.startswith("gsk_"):
+        return "groq"
     # OpenRouter: sk-or-v1-... ou sk-or-...
     if k.startswith("sk-or-"):
         return "openrouter"
@@ -319,34 +331,40 @@ async def _call_gemini(
     model: str = DEFAULT_GEMINI_MODEL,
     json_mode: bool = True,
 ) -> str:
-    """Invoca a API do Google Gemini via REST assíncrono com fallback automático de modelos."""
-    fallback_chain = [model]
-    for alt in ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite"]:
-        if alt not in fallback_chain:
-            fallback_chain.append(alt)
+    """Invoca a API do Google Gemini via REST assíncrono com circuit-breaker anti-503 e fallback real."""
+    global _LAST_GEMINI_MODEL_USED
 
-    payload: dict[str, Any] = {
-        "contents": [
-            {
-                "role": "user",
-                "parts": [{"text": prompt}],
-            }
-        ],
-        "systemInstruction": {
-            "parts": [{"text": system_instruction}]
-        },
-        "generationConfig": {
-            "temperature": 0.4,
-            "maxOutputTokens": 4096,
-        },
-    }
+    now = time.time()
+    raw_candidates = [model]
+    for alt in ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"]:
+        if alt and alt not in raw_candidates:
+            raw_candidates.append(alt)
 
-    if json_mode:
-        payload["generationConfig"]["responseMimeType"] = "application/json"
+    # Prioriza modelos saudáveis primeiro; mantém modelos em cooldown apenas no fim da fila
+    healthy = [m for m in raw_candidates if now - _UNHEALTHY_GEMINI_MODELS.get(m, 0.0) >= _UNHEALTHY_COOLDOWN_SECS]
+    cooling = [m for m in raw_candidates if m not in healthy]
+    fallback_chain = healthy + cooling
 
     last_error = None
-    async with httpx.AsyncClient(timeout=90.0) as client:
+    async with httpx.AsyncClient(timeout=32.0) as client:
         for current_model in fallback_chain:
+            is_gemma = current_model.lower().startswith("gemma")
+            if is_gemma:
+                # Modelos Gemma nem sempre aceitam systemInstruction/responseMimeType JSON nativo sem erro 400
+                combined_user = f"{system_instruction}\n\n---\n\n{prompt}" if system_instruction else prompt
+                payload: dict[str, Any] = {
+                    "contents": [{"role": "user", "parts": [{"text": combined_user}]}],
+                    "generationConfig": {"temperature": 0.35, "maxOutputTokens": 4096},
+                }
+            else:
+                payload = {
+                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                    "systemInstruction": {"parts": [{"text": system_instruction}]},
+                    "generationConfig": {"temperature": 0.35, "maxOutputTokens": 4096},
+                }
+                if json_mode:
+                    payload["generationConfig"]["responseMimeType"] = "application/json"
+
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{current_model}:generateContent?key={api_key}"
             try:
                 resp = await client.post(url, json=payload)
@@ -356,23 +374,27 @@ async def _call_gemini(
                     if candidates:
                         parts = candidates[0].get("content", {}).get("parts", [])
                         if parts:
-                            # Filtra tokens de raciocínio intermediário (thought: true) para modelos thinking (ex: Gemma 4 31B)
                             non_thought_parts = [p.get("text", "") for p in parts if not p.get("thought", False)]
                             result_text = "".join(non_thought_parts).strip() if non_thought_parts else parts[-1].get("text", "").strip()
                             if result_text:
+                                _UNHEALTHY_GEMINI_MODELS.pop(current_model, None)
+                                _LAST_GEMINI_MODEL_USED = current_model
                                 return result_text
 
-                # Se for 500, 502, 503 (alta demanda/erro interno), 429 (cota) ou 404 (indisponível), tenta próximo da lista
-                if resp.status_code in (500, 502, 503, 504, 404, 429):
-                    logger.warning(f"Modelo Gemini {current_model} retornou status {resp.status_code}. Tentando modelo alternativo...")
-                    last_error = f"Erro da API Gemini ({resp.status_code}): {resp.text}"
+                # Em caso de 503 (sobrecarga), 429 (cota), 404 (modelo indisponível) ou 400 (parâmetro não suportado pelo modelo), marca em cooldown e tenta o próximo!
+                if resp.status_code in (400, 404, 429, 500, 502, 503, 504):
+                    if resp.status_code in (404, 429, 503):
+                        _UNHEALTHY_GEMINI_MODELS[current_model] = time.time()
+                    logger.warning(f"Modelo Gemini '{current_model}' retornou HTTP {resp.status_code}. Alternando para próximo modelo estável...")
+                    last_error = f"Erro da API Gemini ({resp.status_code}): {resp.text[:300]}"
                     continue
                 else:
-                    err_msg = f"Erro da API Gemini ({resp.status_code}): {resp.text}"
+                    err_msg = f"Erro da API Gemini ({resp.status_code}): {resp.text[:300]}"
                     logger.error(err_msg)
                     raise RuntimeError(err_msg)
-            except (httpx.ConnectError, httpx.ReadTimeout) as e:
-                logger.warning(f"Timeout/Conexão com {current_model}: {e}. Tentando fallback...")
+            except (httpx.ConnectError, httpx.ReadTimeout, httpx.TimeoutException) as e:
+                _UNHEALTHY_GEMINI_MODELS[current_model] = time.time()
+                logger.warning(f"Timeout/Conexão com '{current_model}': {e}. Alternando para modelo rápido...")
                 last_error = str(e)
                 continue
 
@@ -532,6 +554,10 @@ def _resolve_credentials(
 
     if final_provider == "openrouter":
         base_url = os.getenv("OPENROUTER_BASE_URL", "").strip() or OPENROUTER_BASE_URL
+    elif final_provider == "groq":
+        base_url = GROQ_BASE_URL
+        if not model.strip():
+            final_model = os.getenv("GROQ_MODEL", "").strip() or DEFAULT_GROQ_MODEL
     else:
         base_url = os.getenv("AI_BASE_URL", "").strip() or None
 
@@ -686,10 +712,12 @@ async def _execute_llm(
         if json_mode:
             _ = _clean_json_response(raw_text)
 
+        actual_model = _LAST_GEMINI_MODEL_USED if (provider == "gemini" and _LAST_GEMINI_MODEL_USED) else model
         meta = {
             "provider": provider,
-            "model": model,
-            "fallback_triggered": False,
+            "model": actual_model,
+            "requested_model": model,
+            "fallback_triggered": bool(provider == "gemini" and actual_model and model and actual_model != model),
         }
         return raw_text, meta
 
@@ -1067,6 +1095,186 @@ Diretrizes:
     }
 
 
+def distill_osint_dossier(dossier_data: dict[str, Any]) -> dict[str, Any]:
+    """Condensa todos os módulos OSINT v2.1 (17 formatos + Data Breaches + 5 pacotes Deep OSINT + Forense)
+    em um payload enxuto e rico para geração de relatório executivo por IA sem desperdício de tokens.
+    """
+    target = dossier_data.get("target") or dossier_data.get("query") or "Alvo Desconhecido"
+    etype = dossier_data.get("entity_type") or (dossier_data.get("classification") or {}).get("entity_type") or "unknown"
+    elabel = dossier_data.get("entity_label") or etype
+
+    compact: dict[str, Any] = {
+        "alvo": target,
+        "tipo_entidade": elabel,
+        "transforms_executadas": dossier_data.get("transforms_executed") or [],
+        "grafo_resumo": {
+            "total_nos": (dossier_data.get("entity_graph") or {}).get("total_nodes", 0),
+            "total_conexoes": (dossier_data.get("entity_graph") or {}).get("total_edges", 0),
+        },
+    }
+
+    # 1. Data Breaches, Infostealers & Credenciais
+    ti = dossier_data.get("threat_intelligence") or {}
+    if ti:
+        compact["vazamentos_e_credenciais"] = {
+            "risco": ti.get("risk_level"),
+            "score_risco": ti.get("risk_score"),
+            "total_breaches": ti.get("breaches_found", 0),
+            "dados_expostos": ti.get("exposed_data_classes") or [],
+            "incidentes_detalhados": [
+                {
+                    "servico": b.get("name"),
+                    "data": b.get("date"),
+                    "dados": b.get("data_classes"),
+                    "risco_senha": b.get("password_risk"),
+                }
+                for b in (ti.get("breach_details") or [])[:12]
+            ],
+            "infostealers_detectados": (ti.get("stealers") or [])[:6],
+            "infostealers_dominio_resumo": ti.get("domain_stealer_intel"),
+            "registros_combo_lists": ti.get("combo_exposures_count", 0),
+            "fontes_auditadas": [
+                {"motor": s.get("engine"), "status": s.get("status"), "hits": s.get("hits")}
+                for s in (ti.get("sources_audited") or [])
+            ],
+        }
+
+    # 2. Identidade Profunda (GitHub Commits, Perfis Reais, Keybase, E-mail, Telefone, Pegada 98 sites)
+    id_deep = dossier_data.get("identity_deep_intelligence") or {}
+    em = dossier_data.get("email_intelligence") or {}
+    ph = dossier_data.get("phone_intelligence") or {}
+    fp = (dossier_data.get("digital_footprint") or {}).get("found") or []
+    bio = dossier_data.get("bio_intelligence") or {}
+    if id_deep or em or ph or fp or bio:
+        compact["identidade_e_pegada"] = {
+            "commits_emails_revelados": id_deep.get("commit_emails") or [],
+            "perfis_extraidos": [
+                {
+                    "plataforma": p.get("platform"),
+                    "handle": p.get("handle"),
+                    "nome": p.get("display_name"),
+                    "bio": (p.get("bio") or "")[:140],
+                    "local": p.get("location"),
+                    "empresa": p.get("company"),
+                    "seguidores_karma": p.get("followers"),
+                }
+                for p in (id_deep.get("profiles_extracted") or [])[:8]
+            ],
+            "provas_verificadas": (id_deep.get("verified_proofs") or [])[:10],
+            "email_postura": {
+                "provedor": em.get("mail_provider"),
+                "descartavel": em.get("is_disposable"),
+                "servicos_confirmados": [s.get("service") for s in (em.get("found") or [])],
+            } if em else None,
+            "telefone": {
+                "e164": ph.get("e164"),
+                "regiao_ddd": ph.get("region"),
+                "operadora": ph.get("carrier"),
+                "tipo": ph.get("line_type"),
+            } if ph else None,
+            "contas_confirmadas_100_redes": [
+                {"rede": a.get("name"), "cat": a.get("category"), "titulo": a.get("page_title")}
+                for a in fp[:25]
+            ],
+            "links_bio": bio.get("socials") or [],
+        }
+
+    # 3. Corporativo BR (CNPJ/QSA, RDAP, Querido Diário, CEIS)
+    corp = dossier_data.get("corporate_intelligence") or {}
+    rdap = dossier_data.get("rdap_intelligence") or {}
+    br_pub = dossier_data.get("brazil_public_intelligence") or {}
+    if corp.get("status") == "success" or rdap.get("status") == "success" or br_pub:
+        compact["corporativo_e_registros_publicos_br"] = {
+            "cnpj_razao_social": corp.get("razao_social"),
+            "nome_fantasia": corp.get("nome_fantasia"),
+            "situacao": corp.get("situacao_cadastral"),
+            "capital_social": corp.get("capital_social"),
+            "cnae": corp.get("cnae_principal"),
+            "endereco": (corp.get("endereco") or {}).get("full_address"),
+            "socios_qsa": [
+                {"nome": s.get("nome"), "qualificacao": s.get("qualificacao")}
+                for s in (corp.get("qsa") or [])[:12]
+            ],
+            "rdap_titular": rdap.get("owner_name"),
+            "rdap_documento": rdap.get("owner_document"),
+            "diarios_oficiais_municipais": [
+                {"municipio": f"{g.get('territory_name')}/{g.get('state_code')}", "data": g.get("date"), "trecho": (g.get("excerpt") or "")[:180]}
+                for g in (br_pub.get("official_gazettes") or [])[:6]
+            ],
+            "sancoes_ceis": br_pub.get("federal_sanctions") or [],
+        }
+
+    # 4. Infraestrutura, Rede, Reconhecimento Web & Multi-Formato
+    dom = dossier_data.get("domain_intelligence") or {}
+    subs = (dossier_data.get("subdomains") or {}).get("subdomains") or []
+    ipt = dossier_data.get("ip_threat_intelligence") or {}
+    rec = dossier_data.get("deep_recon_intelligence") or {}
+    if dom or subs or ipt or rec:
+        compact["infraestrutura_e_recon"] = {
+            "dns_a": (dom.get("dns") or {}).get("A") or [],
+            "dns_mx": (dom.get("dns") or {}).get("MX") or [],
+            "email_spoofing_risk": ((dom.get("dns") or {}).get("email_security") or {}).get("spoofing_risk"),
+            "http_owasp_grade": (dom.get("http_security") or {}).get("security_grade"),
+            "tecnologias": (dom.get("http_security") or {}).get("technologies") or [],
+            "subdominios_amostra": subs[:15],
+            "shodan_hosts": [
+                {"ip": h.get("ip"), "ports": h.get("ports"), "vulns": h.get("vulns")}
+                for h in (ipt.get("hosts") or [])[:5]
+            ],
+            "dominios_cohospedados": (rec.get("cohosted_domains") or [])[:10],
+            "robots_disallow": ((rec.get("web_surface") or {}).get("robots_disallowed") or [])[:10],
+            "favicon_mmh3": (rec.get("web_surface") or {}).get("favicon_mmh3"),
+            "greynoise": rec.get("greynoise"),
+            "urlhaus_malware": len(rec.get("urlhaus_malware_urls") or []),
+            "virustotal": rec.get("virustotal"),
+        }
+
+    # 5. Especializados: Cripto, Hash, CVE, BGP, GEOINT, Técnico & Forense de Arquivo/Lote
+    for extra_key in ("crypto_intelligence", "hash_intelligence", "cve_intelligence", "ip_geo_intelligence", "asn_cidr_intelligence", "geo_intelligence", "technical_intelligence"):
+        val = dossier_data.get(extra_key)
+        if isinstance(val, dict) and val.get("status") == "success":
+            compact[extra_key] = val
+
+    ff = dossier_data.get("file_forensics")
+    if isinstance(ff, dict):
+        compact["pericia_arquivo"] = {
+            "arquivo": ff.get("filename"),
+            "magic": ff.get("magic"),
+            "entropia": ff.get("entropy"),
+            "risco": ff.get("risk_level"),
+            "alertas": ff.get("warnings"),
+            "hashes": ff.get("hashes"),
+            "iocs_por_tipo": (ff.get("iocs") or {}).get("by_type"),
+        }
+    blk = dossier_data.get("bulk_intelligence")
+    if isinstance(blk, dict):
+        compact["extracao_lote"] = {
+            "fonte": blk.get("source_label"),
+            "alertas": blk.get("warnings"),
+            "iocs_por_tipo": (blk.get("iocs") or {}).get("by_type"),
+        }
+
+    # 6. Agregação Web (Notícias, Wikidata, Comunidades, Acadêmico & Dorks)
+    wagg = dossier_data.get("web_aggregation") or {}
+    mentions = (dossier_data.get("web_mentions") or [])[:8]
+    if wagg or mentions:
+        compact["inteligencia_aberta_e_midia"] = {
+            "wikidata": wagg.get("knowledge_graph"),
+            "noticias_recentes": [
+                {"veiculo": n.get("publisher"), "data": n.get("published_at"), "titulo": n.get("title")}
+                for n in (wagg.get("news_articles") or [])[:8]
+            ],
+            "discussoes_comunidades": [
+                {"fonte": c.get("platform"), "titulo": c.get("title")}
+                for c in (wagg.get("community_discussions") or [])[:6]
+            ],
+            "artigos_academicos": (wagg.get("academic_works") or [])[:4],
+            "dorks_mencoes": [{"preset": m.get("preset"), "titulo": m.get("title"), "snippet": (m.get("snippet") or "")[:120]} for m in mentions],
+        }
+
+    return compact
+
+
 async def generate_argos_ai_assessment(
     dossier_data: dict[str, Any],
     provider: Optional[str] = None,
@@ -1074,63 +1282,54 @@ async def generate_argos_ai_assessment(
     token: Optional[str] = None,
     fallback_token: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Gera avaliação de risco OPSEC, correlação de identidade e briefing de inteligência Argos OSINT."""
+    """Gera avaliação executiva de inteligência, risco OPSEC, achados-chave e mitigação para qualquer dossiê OSINT."""
     _ensure_env()
-    final_provider, final_model, final_token, base_url = _resolve_provider_and_model(provider, model, token)
+    # Se nenhum modelo explícito foi enviado e o .env aponta para gemma sobrecarregado, prioriza modelo rápido se em cooldown
+    effective_req_model = (model or "").strip()
+    if not effective_req_model and os.getenv("AI_MODEL", "").strip().lower().startswith("gemma"):
+        effective_req_model = DEFAULT_GEMINI_MODEL
 
-    target = dossier_data.get("target") or dossier_data.get("query") or "Alvo Desconhecido"
-    entity_type = (dossier_data.get("classification") or {}).get("detected_type") or dossier_data.get("entity_type") or "unknown"
-    footprint = (dossier_data.get("digital_footprint") or {}).get("found") or []
-    bio = dossier_data.get("bio_intelligence") or {}
-    mentions = (dossier_data.get("web_mentions") or [])[:8]
-    email_intel = dossier_data.get("email_intelligence") or {}
-    phone_intel = dossier_data.get("phone_intelligence") or {}
-    domain_intel = dossier_data.get("domain_intelligence") or {}
-    corp_intel = dossier_data.get("corporate_intelligence") or {}
-    rdap_intel = dossier_data.get("rdap_intelligence") or {}
-    ip_threat = dossier_data.get("ip_threat_intelligence") or {}
-    breach_threat = dossier_data.get("threat_intelligence") or {}
+    final_provider, final_model, final_token, base_url = _resolve_provider_and_model(
+        provider, effective_req_model or model, token
+    )
 
-    prompt = f"""Analise este dossiê OSINT compilado pelo Argos OSINT para o alvo '{target}' (Tipo de Entidade: {entity_type}):
+    distilled_dossier = distill_osint_dossier(dossier_data)
+    target = distilled_dossier["alvo"]
 
-Contas Descobertas na Pegada Digital ({len(footprint)}):
-{json.dumps([{'p': acc.get('name'), 'cat': acc.get('category'), 'url': acc.get('url')} for acc in footprint[:25]], ensure_ascii=False)}
+    prompt = f"""Analise tecnicamente todas as evidências coletadas neste dossiê OSINT pelo Argos v2.1:
 
-Página de Bio e Domínio:
-{json.dumps({'url': bio.get('final_url'), 'title': bio.get('title'), 'socials': bio.get('socials')}, ensure_ascii=False)}
+{json.dumps(distilled_dossier, ensure_ascii=False, indent=2)}
 
-Inteligência de E-mail / Telefone:
-{json.dumps({'email_accounts': email_intel.get('accounts', [])[:10], 'phone_carrier': phone_intel.get('carrier_hint'), 'phone_channels': phone_intel.get('channels', [])[:6]}, ensure_ascii=False)}
-
-Inteligência Corporativa (CNPJ/QSA) e RDAP (.br):
-{json.dumps({'razao_social': corp_intel.get('razao_social'), 'situacao': corp_intel.get('situacao_cadastral'), 'uf': corp_intel.get('uf'), 'qsa_socios': corp_intel.get('qsa', [])[:10], 'rdap_owner': rdap_intel.get('owner_name'), 'rdap_doc': rdap_intel.get('owner_document')}, ensure_ascii=False)}
-
-Threat Intelligence (Shodan InternetDB / InfoStealers / Vazamentos):
-{json.dumps({'ip_ports': ip_threat.get('ports'), 'ip_vulns': ip_threat.get('vulns'), 'domain_ips': domain_intel.get('dns', {}).get('A', []), 'compromised': breach_threat.get('compromised'), 'stealers_count': len(breach_threat.get('stealers') or []), 'breaches': (breach_threat.get('breaches') or [])[:10]}, ensure_ascii=False)}
-
-Menções na Web e Dorking ({len(mentions)}):
-{json.dumps([{'title': m.get('title'), 'url': m.get('url'), 'snippet': m.get('snippet')} for m in mentions], ensure_ascii=False)}
-
-Gere um JSON rigorosamente estruturado com os seguintes campos:
+Retorne ESTRITAMENTE um objeto JSON válido com a estrutura exata abaixo:
 {{
-  "executive_summary": "Briefing executivo OBRIGATORIAMENTE dividido em 3 parágrafos separados por quebra de linha dupla (\\n\\n), iniciando cada bloco com: (1) Identidade & Pegada Digital: ... \\n\\n(2) Infraestrutura, Vínculos & Corporativo: ... \\n\\n(3) Superfície de Exposição & Risco OPSEC: ...",
+  "executive_summary": "Briefing executivo denso e fundamentado OBRIGATORIAMENTE dividido em 3 parágrafos separados por quebra de linha dupla (\\n\\n), iniciando cada parágrafo exatamente com: (1) Identidade, Pegada & Vínculos: ... \\n\\n(2) Infraestrutura, Corporativo & Mídia/Registros Públicos: ... \\n\\n(3) Data Breaches, Ameaças & Superfície OPSEC: ...",
   "identity_confidence_score": 85,
-  "opsec_risk_level": "medium",
-  "exposed_vectors": [
-    "Vetor de risco ou vazamento 1 (ex: e-mail de domínio pessoal exposto, portas vulneráveis ou credenciais em InfoStealers)",
-    "Vetor de risco ou vazamento 2"
+  "opsec_risk_level": "low | medium | high | critical",
+  "tlp_classification": "TLP:CLEAR | TLP:AMBER | TLP:RED",
+  "key_findings": [
+    "Achado concreto 1 citando dados reais do dossiê (ex: vazamento específico, sócio QSA, porta/CVE, diário oficial ou e-mail em commit)",
+    "Achado concreto 2",
+    "Achado concreto 3"
   ],
-  "tlp_classification": "TLP:AMBER",
+  "exposed_vectors": [
+    "Vetor de exposição/risco 1 identificado nas evidências",
+    "Vetor de exposição/risco 2"
+  ],
+  "mitigation_actions": [
+    "Medida prática de contenção/mitigação defensiva 1",
+    "Medida prática de contenção/mitigação defensiva 2"
+  ],
   "pivot_recommendations": [
-    "Recomendação tática de próximo passo 1",
-    "Recomendação tática de próximo passo 2"
+    "Próximo passo tático de investigação/pivô 1 (indicando qual identificador aprofundar)",
+    "Próximo passo tático de investigação/pivô 2"
   ]
 }}"""
 
     system_instruction = (
-        "Você é o Oficial de Inteligência de Ameaças e Especialista em OSINT da plataforma Argos OSINT. "
-        "Seu papel é analisar pegadas digitais, detectar correlações de identidade, pontuar riscos de exposição cibernética (OPSEC) "
-        "e propor pivôs táticos de investigação. Retorne APENAS o bloco JSON válido em Português."
+        "Você é um Oficial Sênior de Cyber Threat Intelligence e Investigação OSINT. "
+        "Baseie-se exclusivamente nas evidências reais fornecidas no JSON (sem inventar vazamentos ou portas inexistentes; "
+        "quando uma base retornou 0 ocorrências, registre isso com precisão analítica). "
+        "Responda APENAS com JSON válido em Português do Brasil."
     )
 
     raw_output, meta = await _execute_llm(
@@ -1145,9 +1344,219 @@ Gere um JSON rigorosamente estruturado com os seguintes campos:
     )
 
     parsed = _extract_json_block(raw_output)
+    # Normaliza garantias mínimas de tipo para o frontend
+    parsed.setdefault("key_findings", [])
+    parsed.setdefault("exposed_vectors", [])
+    parsed.setdefault("mitigation_actions", [])
+    parsed.setdefault("pivot_recommendations", [])
+    parsed.setdefault("identity_confidence_score", 75)
+    parsed.setdefault("opsec_risk_level", "medium")
+    parsed.setdefault("tlp_classification", "TLP:AMBER")
+
     meta["target"] = target
     return {
         "assessment": parsed,
+        "meta": meta,
+    }
+
+
+def _normalize_risk_level(raw: Any) -> str:
+    val = str(raw or "").strip().upper()
+    mapping = {
+        "LOW": "LOW",
+        "BAIXO": "LOW",
+        "MEDIUM": "MEDIUM",
+        "MEDIO": "MEDIUM",
+        "MÉDIO": "MEDIUM",
+        "HIGH": "HIGH",
+        "ALTO": "HIGH",
+        "CRITICAL": "CRITICAL",
+        "CRITICO": "CRITICAL",
+        "CRÍTICO": "CRITICAL",
+    }
+    return mapping.get(val, "MEDIUM")
+
+
+def _clamp_int(val: Any, low: int, high: int, default: int) -> int:
+    try:
+        return max(low, min(high, int(val)))
+    except Exception:
+        return default
+
+
+def _str_list(val: Any, limit: int) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    out: list[str] = []
+    for item in val:
+        txt = str(item or "").strip()
+        if txt and txt not in out:
+            out.append(txt)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _build_heuristic_case_consolidation(
+    case_record: dict[str, Any],
+    distilled: dict[str, Any],
+    reason: str = "",
+) -> dict[str, Any]:
+    """Gera consolidação estruturada determinística caso o provedor LLM falhe ou não esteja configurado."""
+    target = distilled.get("alvo") or case_record.get("root_query") or "Alvo OSINT"
+    etype = distilled.get("tipo_entidade") or case_record.get("entity_type") or "entity"
+    ti = distilled.get("ameacas_e_vazamentos") or {}
+    breaches = int(ti.get("vazamentos") or 0)
+    stealers = int(ti.get("infostealers") or 0)
+    infra = distilled.get("infraestrutura_e_recon") or {}
+    notes = str(case_record.get("analyst_notes") or "").strip()
+    pivots = case_record.get("pivots_trail") or []
+
+    risk_score = 20
+    findings: list[str] = []
+    iocs: list[str] = []
+
+    if breaches > 0:
+        risk_score += min(35, breaches * 8)
+        findings.append(f"{breaches} incidente(s) de vazamento de dados identificados para {target}.")
+    if stealers > 0:
+        risk_score += min(40, stealers * 15)
+        findings.append(f"{stealers} registro(s) de infecção por infostealer detectado(s).")
+    if infra.get("dns_a"):
+        for ip in infra["dns_a"][:4]:
+            iocs.append(f"IP: {ip}")
+    if infra.get("shodan_hosts"):
+        for host in infra["shodan_hosts"][:3]:
+            if host.get("ip"):
+                iocs.append(f"Host: {host['ip']} (ports={host.get('ports') or []})")
+    if notes:
+        findings.append(f"Nota do analista registrada: {notes[:140]}")
+    if not findings:
+        findings.append(f"Dossiê {etype.upper()} consolidado para '{target}' ({distilled.get('grafo_resumo', {}).get('nos', 0)} nós no grafo).")
+
+    risk_score = _clamp_int(risk_score, 0, 100, 25)
+    if risk_score >= 80:
+        risk_level = "CRITICAL"
+    elif risk_score >= 60:
+        risk_level = "HIGH"
+    elif risk_score >= 35:
+        risk_level = "MEDIUM"
+    else:
+        risk_level = "LOW"
+
+    recommended_pivots = [f"Aprofundar pivô: {p}" for p in pivots[:4] if p] or [
+        f"Executar verificação cruzada de histórico e domínio para {target}"
+    ]
+
+    return {
+        "risk_level": risk_level,
+        "risk_score": risk_score,
+        "executive_summary": (
+            f"Consolidação automática do caso '{target}' ({etype}). "
+            f"Foram identificados {breaches} vazamentos e {stealers} sinais de infostealer."
+            + (f" Observação: consolidação heurística ({reason[:120]})." if reason else "")
+        ),
+        "key_findings": findings[:8],
+        "iocs": iocs[:12],
+        "recommended_pivots": recommended_pivots[:6],
+        "confidence": "LOW" if reason else "MEDIUM",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "meta": {"provider": "heuristic", "model": "deterministic", "fallback_reason": reason or None},
+    }
+
+
+async def consolidate_case_report(
+    case_record: dict[str, Any],
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    token: Optional[str] = None,
+    fallback_token: Optional[str] = None,
+) -> dict[str, Any]:
+    """Consolida um Caso OSINT salvo no banco em um relatório executivo estruturado e enxuto para Mobile/AGY."""
+    _ensure_env()
+    case_data = case_record.get("case_data") if isinstance(case_record.get("case_data"), dict) else case_record
+    distilled = distill_osint_dossier(case_data or {})
+    title = case_record.get("title") or distilled.get("alvo") or "Caso OSINT"
+    analyst_notes = str(case_record.get("analyst_notes") or "").strip()
+    pivots_trail = case_record.get("pivots_trail") or []
+
+    effective_req_model = (model or "").strip()
+    if not effective_req_model and os.getenv("AI_MODEL", "").strip().lower().startswith("gemma"):
+        effective_req_model = DEFAULT_GEMINI_MODEL
+
+    payload_context = {
+        "titulo": title,
+        "notas_analista": analyst_notes[:1200] if analyst_notes else "",
+        "trilha_pivos": pivots_trail[:15],
+        "evidencias_destiladas": distilled,
+    }
+
+    prompt = f"""Consolide este Caso de Investigação OSINT do Argos em um relatório tático enxuto para leitura móvel e tomada de decisão:
+
+{json.dumps(payload_context, ensure_ascii=False, indent=2)}
+
+Retorne ESTRITAMENTE um objeto JSON válido com a estrutura exata abaixo:
+{{
+  "risk_level": "LOW | MEDIUM | HIGH | CRITICAL",
+  "risk_score": 0,
+  "executive_summary": "Resumo executivo direto em 1 a 2 parágrafos citando os fatos principais do caso.",
+  "key_findings": ["Achado crítico 1 (máx 8 itens)"],
+  "iocs": ["IOC observado (IP, domínio, e-mail, hash, CVE, handle) — máx 12 itens"],
+  "recommended_pivots": ["Próximo pivô investigativo recomendado — máx 6 itens"],
+  "confidence": "HIGH | MEDIUM | LOW"
+}}"""
+
+    system_instruction = (
+        "Você é um Analista Sênior de Inteligência Cibernética (CTI/OSINT). "
+        "Baseie-se apenas nas evidências reais do contexto fornecido, sem inventar dados. "
+        "Responda APENAS com JSON válido em Português do Brasil."
+    )
+
+    try:
+        final_provider, final_model, final_token, base_url = _resolve_provider_and_model(
+            provider, effective_req_model or model, token
+        )
+        raw_output, meta = await _execute_llm(
+            system_instruction=system_instruction,
+            prompt=prompt,
+            provider=final_provider,
+            token=final_token,
+            model=final_model,
+            base_url=base_url,
+            json_mode=True,
+            fallback_token=fallback_token or "",
+        )
+    except Exception as exc:
+        logger.warning(f"Falha ao acionar LLM para consolidação de caso ({exc}). Aplicando fallback heurístico.")
+        return _build_heuristic_case_consolidation(case_record, distilled, reason=str(exc))
+
+    try:
+        parsed = _extract_json_block(raw_output)
+    except Exception as parse_exc:
+        logger.warning(f"LLM retornou texto não-JSON na consolidação ({parse_exc}). Normalizando texto livre.")
+        clean_text = str(raw_output or "").strip()
+        fallback = _build_heuristic_case_consolidation(case_record, distilled)
+        if clean_text:
+            fallback["executive_summary"] = clean_text[:2500]
+        fallback["meta"] = meta
+        return fallback
+
+    risk_level = _normalize_risk_level(parsed.get("risk_level"))
+    default_score = {"LOW": 20, "MEDIUM": 50, "HIGH": 75, "CRITICAL": 90}.get(risk_level, 50)
+    confidence = str(parsed.get("confidence") or "MEDIUM").strip().upper()
+    if confidence not in ("HIGH", "MEDIUM", "LOW"):
+        confidence = "MEDIUM"
+
+    return {
+        "risk_level": risk_level,
+        "risk_score": _clamp_int(parsed.get("risk_score"), 0, 100, default_score),
+        "executive_summary": str(parsed.get("executive_summary") or "").strip()
+        or f"Consolidação concluída para '{title}'.",
+        "key_findings": _str_list(parsed.get("key_findings"), 8),
+        "iocs": _str_list(parsed.get("iocs"), 12),
+        "recommended_pivots": _str_list(parsed.get("recommended_pivots"), 6),
+        "confidence": confidence,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
         "meta": meta,
     }
 

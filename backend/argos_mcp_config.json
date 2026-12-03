@@ -1,12 +1,16 @@
 {
   "mcpServers": {
     "argos-osint": {
-      "command": "python",
+      "command": "C:\\Users\\GP\\Documents\\Scripts\\argos-osint\\.venv\\Scripts\\python.exe",
       "args": [
-        "C:\\Users\\GP\\Documents\\Scripts\\Insta_poc\\backend\\mcp_server.py"
+        "C:\\Users\\GP\\Documents\\Scripts\\argos-osint\\backend\\mcp_server.py"
       ],
       "env": {
-        "PYTHONUNBUFFERED": "1"
+        "PYTHONUNBUFFERED": "1",
+        "ARGOS_SERVER_URL": "https://argos-api.gabesp.com.br",
+        "ARGOS_API_TOKEN": "",
+        "CF_ACCESS_CLIENT_ID": "",
+        "CF_ACCESS_CLIENT_SECRET": ""
       }
     }
   }

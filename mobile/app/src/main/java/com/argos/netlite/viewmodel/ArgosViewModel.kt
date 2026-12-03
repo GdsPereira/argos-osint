@@ -1,0 +1,1144 @@
+package com.argos.netlite.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.argos.netlite.data.ScanHistoryStore
+import com.argos.netlite.model.AiChatMessage
+import com.argos.netlite.model.ArgosBackendStatus
+import com.argos.netlite.model.ConsolidatedAiReport
+import com.argos.netlite.model.DeviceProfileOverride
+import com.argos.netlite.model.DeviceType
+import com.argos.netlite.model.DiscoveredHost
+import com.argos.netlite.model.DnsLookupResult
+import com.argos.netlite.model.ForensicsArtifactState
+import com.argos.netlite.model.HttpTlsAuditResult
+import com.argos.netlite.model.InstagramReportSummary
+import com.argos.netlite.model.InstagramScanState
+import com.argos.netlite.model.IpIntelResult
+import com.argos.netlite.model.LanScanProgress
+import com.argos.netlite.model.MacAnalysisResult
+import com.argos.netlite.model.MobileCaseDetail
+import com.argos.netlite.model.MobileCaseItem
+import com.argos.netlite.model.OmniHunterState
+import com.argos.netlite.model.PingSummary
+import com.argos.netlite.model.PortScanPreset
+import com.argos.netlite.model.PortScanProgress
+import com.argos.netlite.model.SavedScanRecord
+import com.argos.netlite.model.ScanDiffReport
+import com.argos.netlite.model.ScanSettings
+import com.argos.netlite.model.SpeedTestState
+import com.argos.netlite.model.SubnetInfo
+import com.argos.netlite.model.TracerouteProgress
+import com.argos.netlite.model.WifiAnalyzerState
+import com.argos.netlite.model.WifiNetworkInfo
+import com.argos.netlite.network.ArgosBackendClient
+import com.argos.netlite.network.DnsLookupEngine
+import com.argos.netlite.network.HttpTlsAuditEngine
+import com.argos.netlite.network.IpIntelEngine
+import com.argos.netlite.network.LanDiscoveryEngine
+import com.argos.netlite.network.NetworkInfoProvider
+import com.argos.netlite.network.PingEngine
+import com.argos.netlite.network.PortScannerEngine
+import com.argos.netlite.network.SentinelScanWorker
+import com.argos.netlite.network.SpeedTestEngine
+import com.argos.netlite.network.SubnetAndMacUtils
+import com.argos.netlite.network.TracerouteEngine
+import com.argos.netlite.network.WakeOnLanEngine
+import com.argos.netlite.network.WifiAnalyzerEngine
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.Locale
+import java.util.UUID
+
+enum class MainTab(val label: String) {
+    NETWORK("Rede"),
+    INTEL("Intel"),
+    TOOLS("Ferramentas"),
+    HISTORY("Histórico"),
+    SETTINGS("Ajustes")
+}
+
+enum class IntelSubTab(val label: String) {
+    CASES("Casos"),
+    INSTAGRAM("Instagram"),
+    OMNI("Omni-IA")
+}
+
+enum class ToolTab(val label: String) {
+    OMNI_HUNTER("Omni-Hunter"),
+    FORENSICS("Forense"),
+    PORTS("Portas"),
+    PING("Ping"),
+    TRACEROUTE("Traceroute"),
+    WIFI("Wi-Fi"),
+    SPEED("Speed"),
+    IP_RECON("IP Recon"),
+    DNS("DNS"),
+    HTTP_TLS("HTTP/TLS"),
+    WOL("WoL"),
+    CIDR_MAC("CIDR/MAC")
+}
+
+enum class HostFilter(val label: String) {
+    ALL("Todos"),
+    ALERTS("Alertas"),
+    NEW("Novos"),
+    TRUSTED("Confiáveis"),
+    OPEN_PORTS("Portas"),
+    NET_IOT("Rede / IoT")
+}
+
+class ArgosViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val networkProvider = NetworkInfoProvider(application)
+    private val historyStore = ScanHistoryStore(application)
+
+    private val _activeTab = MutableStateFlow(MainTab.NETWORK)
+    val activeTab: StateFlow<MainTab> = _activeTab.asStateFlow()
+
+    private val _activeToolTab = MutableStateFlow(ToolTab.PORTS)
+    val activeToolTab: StateFlow<ToolTab> = _activeToolTab.asStateFlow()
+
+    private val _settings = MutableStateFlow(historyStore.loadSettings())
+    val settings: StateFlow<ScanSettings> = _settings.asStateFlow()
+
+    private val _wifiInfo = MutableStateFlow(networkProvider.getCurrentNetworkInfo())
+    val wifiInfo: StateFlow<WifiNetworkInfo> = _wifiInfo.asStateFlow()
+
+    private val _deviceOverrides = MutableStateFlow(historyStore.loadDeviceOverrides())
+    val deviceOverrides: StateFlow<Map<String, DeviceProfileOverride>> = _deviceOverrides.asStateFlow()
+
+    private val _lanScanProgress = MutableStateFlow(LanScanProgress())
+    val lanScanProgress: StateFlow<LanScanProgress> = _lanScanProgress.asStateFlow()
+
+    private val _hostFilter = MutableStateFlow(HostFilter.ALL)
+    val hostFilter: StateFlow<HostFilter> = _hostFilter.asStateFlow()
+
+    private val _hostSearchQuery = MutableStateFlow("")
+    val hostSearchQuery: StateFlow<String> = _hostSearchQuery.asStateFlow()
+
+    private val _selectedHost = MutableStateFlow<DiscoveredHost?>(null)
+    val selectedHost: StateFlow<DiscoveredHost?> = _selectedHost.asStateFlow()
+
+    private val _scanHistory = MutableStateFlow(historyStore.loadHistory())
+    val scanHistory: StateFlow<List<SavedScanRecord>> = _scanHistory.asStateFlow()
+
+    // Port Scanner
+    private val _portTarget = MutableStateFlow("")
+    val portTarget: StateFlow<String> = _portTarget.asStateFlow()
+
+    private val _portPreset = MutableStateFlow(_settings.value.defaultPortPreset)
+    val portPreset: StateFlow<PortScanPreset> = _portPreset.asStateFlow()
+
+    private val _customPorts = MutableStateFlow("22,80,443,3389,8080-8090")
+    val customPorts: StateFlow<String> = _customPorts.asStateFlow()
+
+    private val _portScanProgress = MutableStateFlow(PortScanProgress())
+    val portScanProgress: StateFlow<PortScanProgress> = _portScanProgress.asStateFlow()
+
+    // Ping & Jitter
+    private val _pingTarget = MutableStateFlow("1.1.1.1")
+    val pingTarget: StateFlow<String> = _pingTarget.asStateFlow()
+
+    private val _pingSummary = MutableStateFlow(PingSummary())
+    val pingSummary: StateFlow<PingSummary> = _pingSummary.asStateFlow()
+
+    private val _isPinging = MutableStateFlow(false)
+    val isPinging: StateFlow<Boolean> = _isPinging.asStateFlow()
+
+    // Traceroute Visual
+    private val _tracerouteTarget = MutableStateFlow("1.1.1.1")
+    val tracerouteTarget: StateFlow<String> = _tracerouteTarget.asStateFlow()
+
+    private val _tracerouteProgress = MutableStateFlow(TracerouteProgress())
+    val tracerouteProgress: StateFlow<TracerouteProgress> = _tracerouteProgress.asStateFlow()
+
+    // Wi-Fi Analyzer
+    private val _wifiAnalyzerState = MutableStateFlow(
+        WifiAnalyzerState(hasPermission = networkProvider.hasWifiLocationPermissions())
+    )
+    val wifiAnalyzerState: StateFlow<WifiAnalyzerState> = _wifiAnalyzerState.asStateFlow()
+
+    // Speed Test
+    private val _speedTestState = MutableStateFlow(SpeedTestState())
+    val speedTestState: StateFlow<SpeedTestState> = _speedTestState.asStateFlow()
+
+    // IP Recon (Shodan InternetDB + GeoIP + RDAP)
+    private val _ipIntelTarget = MutableStateFlow("1.1.1.1")
+    val ipIntelTarget: StateFlow<String> = _ipIntelTarget.asStateFlow()
+
+    private val _ipIntelResult = MutableStateFlow<IpIntelResult?>(null)
+    val ipIntelResult: StateFlow<IpIntelResult?> = _ipIntelResult.asStateFlow()
+
+    private val _isIpIntelLoading = MutableStateFlow(false)
+    val isIpIntelLoading: StateFlow<Boolean> = _isIpIntelLoading.asStateFlow()
+
+    // DNS Lookup
+    private val _dnsTarget = MutableStateFlow("cloudflare.com")
+    val dnsTarget: StateFlow<String> = _dnsTarget.asStateFlow()
+
+    private val _dnsResult = MutableStateFlow<DnsLookupResult?>(null)
+    val dnsResult: StateFlow<DnsLookupResult?> = _dnsResult.asStateFlow()
+
+    private val _isDnsLoading = MutableStateFlow(false)
+    val isDnsLoading: StateFlow<Boolean> = _isDnsLoading.asStateFlow()
+
+    // HTTP & TLS Audit
+    private val _httpTarget = MutableStateFlow("https://cloudflare.com")
+    val httpTarget: StateFlow<String> = _httpTarget.asStateFlow()
+
+    private val _httpResult = MutableStateFlow<HttpTlsAuditResult?>(null)
+    val httpResult: StateFlow<HttpTlsAuditResult?> = _httpResult.asStateFlow()
+
+    private val _isHttpLoading = MutableStateFlow(false)
+    val isHttpLoading: StateFlow<Boolean> = _isHttpLoading.asStateFlow()
+
+    // Wake-on-LAN
+    private val _wolMac = MutableStateFlow("")
+    val wolMac: StateFlow<String> = _wolMac.asStateFlow()
+
+    private val _wolBroadcast = MutableStateFlow("")
+    val wolBroadcast: StateFlow<String> = _wolBroadcast.asStateFlow()
+
+    private val _wolStatus = MutableStateFlow<Pair<Boolean, String>?>(null)
+    val wolStatus: StateFlow<Pair<Boolean, String>?> = _wolStatus.asStateFlow()
+
+    // Calculadoras CIDR / MAC
+    private val _cidrInput = MutableStateFlow("192.168.1.10/24")
+    val cidrInput: StateFlow<String> = _cidrInput.asStateFlow()
+
+    private val _subnetResult = MutableStateFlow<SubnetInfo?>(SubnetAndMacUtils.calculateSubnet("192.168.1.10/24"))
+    val subnetResult: StateFlow<SubnetInfo?> = _subnetResult.asStateFlow()
+
+    private val _macInput = MutableStateFlow("B8:27:EB:AA:BB:CC")
+    val macInput: StateFlow<String> = _macInput.asStateFlow()
+
+    private val _macResult = MutableStateFlow(SubnetAndMacUtils.analyzeMac("B8:27:EB:AA:BB:CC"))
+    val macResult: StateFlow<MacAnalysisResult> = _macResult.asStateFlow()
+
+    // Fase 2: Ponte Servidor Argos OSINT + Cloudflare Access + Omni-Hunter + Forense + Diff
+    private val _backendStatus = MutableStateFlow(ArgosBackendStatus())
+    val backendStatus: StateFlow<ArgosBackendStatus> = _backendStatus.asStateFlow()
+
+    private val _omniQuery = MutableStateFlow("")
+    val omniQuery: StateFlow<String> = _omniQuery.asStateFlow()
+
+    private val _omniState = MutableStateFlow(OmniHunterState())
+    val omniState: StateFlow<OmniHunterState> = _omniState.asStateFlow()
+
+    private val _forensicsState = MutableStateFlow(ForensicsArtifactState())
+    val forensicsState: StateFlow<ForensicsArtifactState> = _forensicsState.asStateFlow()
+
+    private val _syncCaseStatus = MutableStateFlow<String?>(null)
+    val syncCaseStatus: StateFlow<String?> = _syncCaseStatus.asStateFlow()
+
+    private val _diffReport = MutableStateFlow<ScanDiffReport?>(null)
+    val diffReport: StateFlow<ScanDiffReport?> = _diffReport.asStateFlow()
+
+    // BFF Thin-Client: Intel (Casos, Instagram, Consolidação IA)
+    private val _activeIntelSubTab = MutableStateFlow(IntelSubTab.CASES)
+    val activeIntelSubTab: StateFlow<IntelSubTab> = _activeIntelSubTab.asStateFlow()
+
+    private val _caseSearchQuery = MutableStateFlow("")
+    val caseSearchQuery: StateFlow<String> = _caseSearchQuery.asStateFlow()
+
+    private val _cases = MutableStateFlow<List<MobileCaseItem>>(emptyList())
+    val cases: StateFlow<List<MobileCaseItem>> = _cases.asStateFlow()
+
+    private val _isLoadingCases = MutableStateFlow(false)
+    val isLoadingCases: StateFlow<Boolean> = _isLoadingCases.asStateFlow()
+
+    private val _selectedCase = MutableStateFlow<MobileCaseDetail?>(null)
+    val selectedCase: StateFlow<MobileCaseDetail?> = _selectedCase.asStateFlow()
+
+    private val _isLoadingCaseDetail = MutableStateFlow(false)
+    val isLoadingCaseDetail: StateFlow<Boolean> = _isLoadingCaseDetail.asStateFlow()
+
+    private val _isConsolidatingCase = MutableStateFlow(false)
+    val isConsolidatingCase: StateFlow<Boolean> = _isConsolidatingCase.asStateFlow()
+
+    private val _caseActionMessage = MutableStateFlow<String?>(null)
+    val caseActionMessage: StateFlow<String?> = _caseActionMessage.asStateFlow()
+
+    private val _instagramUsername = MutableStateFlow("")
+    val instagramUsername: StateFlow<String> = _instagramUsername.asStateFlow()
+
+    private val _instagramScan = MutableStateFlow(InstagramScanState())
+    val instagramScan: StateFlow<InstagramScanState> = _instagramScan.asStateFlow()
+
+    private val _instagramReports = MutableStateFlow<List<InstagramReportSummary>>(emptyList())
+    val instagramReports: StateFlow<List<InstagramReportSummary>> = _instagramReports.asStateFlow()
+
+    private val _isLoadingInstagramReports = MutableStateFlow(false)
+    val isLoadingInstagramReports: StateFlow<Boolean> = _isLoadingInstagramReports.asStateFlow()
+
+    private val _instagramChatMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
+    val instagramChatMessages: StateFlow<List<AiChatMessage>> = _instagramChatMessages.asStateFlow()
+
+    private val _isSendingInstagramChat = MutableStateFlow(false)
+    val isSendingInstagramChat: StateFlow<Boolean> = _isSendingInstagramChat.asStateFlow()
+
+    private var lanScanJob: Job? = null
+    private var portScanJob: Job? = null
+    private var pingJob: Job? = null
+    private var tracerouteJob: Job? = null
+    private var speedTestJob: Job? = null
+
+    init {
+        refreshNetworkInfo(fetchPublicIp = _settings.value.autoFetchPublicIp)
+    }
+
+    fun selectTab(tab: MainTab) {
+        _activeTab.value = tab
+        if (tab == MainTab.INTEL) {
+            if (_activeIntelSubTab.value == IntelSubTab.CASES && _cases.value.isEmpty() && !_isLoadingCases.value) {
+                loadCases()
+            } else if (_activeIntelSubTab.value == IntelSubTab.INSTAGRAM && _instagramReports.value.isEmpty() && !_isLoadingInstagramReports.value) {
+                loadInstagramReports()
+            }
+        }
+    }
+
+    fun selectIntelSubTab(subTab: IntelSubTab) {
+        _activeIntelSubTab.value = subTab
+        if (subTab == IntelSubTab.CASES && _cases.value.isEmpty() && !_isLoadingCases.value) {
+            loadCases()
+        } else if (subTab == IntelSubTab.INSTAGRAM && _instagramReports.value.isEmpty() && !_isLoadingInstagramReports.value) {
+            loadInstagramReports()
+        }
+    }
+
+    fun selectToolTab(tool: ToolTab) {
+        _activeToolTab.value = tool
+        if (tool == ToolTab.WIFI && _wifiAnalyzerState.value.accessPoints.isEmpty()) {
+            scanWifiAnalyzer()
+        }
+    }
+
+    fun setHostFilter(filter: HostFilter) {
+        _hostFilter.value = filter
+    }
+
+    fun onHostSearchChange(query: String) {
+        _hostSearchQuery.value = query
+    }
+
+    fun selectHost(host: DiscoveredHost?) {
+        _selectedHost.value = host
+    }
+
+    fun refreshNetworkInfo(fetchPublicIp: Boolean = _settings.value.autoFetchPublicIp) {
+        val current = networkProvider.getCurrentNetworkInfo()
+        val prevPublic = _wifiInfo.value
+        _wifiInfo.value = current.copy(
+            publicIp = prevPublic.publicIp,
+            publicIsp = prevPublic.publicIsp,
+            publicLocation = prevPublic.publicLocation,
+            isFetchingPublicIp = fetchPublicIp && current.isConnected
+        )
+
+        if (_portTarget.value.isBlank() && !current.gatewayIp.isNullOrBlank()) {
+            _portTarget.value = current.gatewayIp
+        }
+        if (!current.subnetCidr.isNullOrBlank()) {
+            val subnet = SubnetAndMacUtils.calculateSubnet(current.subnetCidr)
+            if (subnet != null) {
+                _wolBroadcast.value = subnet.broadcastAddress
+                if (_cidrInput.value == "192.168.1.10/24" && !current.localIp.isNullOrBlank()) {
+                    onCidrInputChange("${current.localIp}/${current.prefixLength}")
+                }
+            }
+        }
+
+        if (fetchPublicIp && current.isConnected) {
+            viewModelScope.launch {
+                val (pubIp, pubIsp, pubLoc) = networkProvider.fetchPublicIpInfo()
+                _wifiInfo.value = _wifiInfo.value.copy(
+                    publicIp = pubIp ?: _wifiInfo.value.publicIp,
+                    publicIsp = pubIsp ?: _wifiInfo.value.publicIsp,
+                    publicLocation = pubLoc ?: _wifiInfo.value.publicLocation,
+                    isFetchingPublicIp = false
+                )
+                if (!pubIp.isNullOrBlank() && _ipIntelTarget.value == "1.1.1.1") {
+                    _ipIntelTarget.value = pubIp
+                }
+            }
+        }
+    }
+
+    fun toggleLanScan() {
+        if (_lanScanProgress.value.isScanning) {
+            stopLanScan()
+        } else {
+            startLanScan()
+        }
+    }
+
+    fun startLanScan() {
+        lanScanJob?.cancel()
+        refreshNetworkInfo(fetchPublicIp = false)
+        val info = _wifiInfo.value
+        val previousIps = historyStore.getPreviousHostIpsForSsid(info.ssid)
+        val overrides = _deviceOverrides.value
+
+        lanScanJob = viewModelScope.launch {
+            LanDiscoveryEngine.scanNetwork(
+                context = getApplication(),
+                wifiInfo = info,
+                previousHostIps = previousIps,
+                probeTimeoutMs = _settings.value.probeTimeoutMs,
+                deviceOverrides = overrides
+            ).collect { progress ->
+                _lanScanProgress.value = progress
+                if (!progress.isScanning && progress.error == null && progress.hosts.isNotEmpty()) {
+                    val newCount = progress.hosts.count { it.isNewInScan }
+                    val record = SavedScanRecord(
+                        id = UUID.randomUUID().toString(),
+                        timestampMs = System.currentTimeMillis(),
+                        ssid = info.ssid,
+                        subnetCidr = info.subnetCidr ?: (info.localIp ?: ""),
+                        gatewayIp = info.gatewayIp,
+                        hostCount = progress.hosts.size,
+                        newDevicesCount = newCount,
+                        securityScore = progress.networkSecurityScore,
+                        hosts = progress.hosts
+                    )
+                    _scanHistory.value = historyStore.saveScan(record)
+                }
+            }
+        }
+    }
+
+    fun stopLanScan() {
+        lanScanJob?.cancel()
+        _lanScanProgress.value = _lanScanProgress.value.copy(
+            isScanning = false,
+            phaseLabel = "Varredura interrompida"
+        )
+    }
+
+    fun saveDeviceOverride(
+        host: DiscoveredHost,
+        customName: String,
+        isTrusted: Boolean,
+        customType: DeviceType? = null
+    ) {
+        val override = DeviceProfileOverride(
+            key = host.overrideKey,
+            customName = customName.trim(),
+            isTrusted = isTrusted,
+            customType = customType
+        )
+        val updatedMap = historyStore.saveDeviceOverride(override)
+        _deviceOverrides.value = updatedMap
+
+        val updatedHosts = _lanScanProgress.value.hosts.map { item ->
+            if (item.ip == host.ip) {
+                item.copy(
+                    customName = override.customName.takeIf { it.isNotBlank() },
+                    isTrusted = override.isTrusted,
+                    deviceType = override.customType ?: item.deviceType
+                )
+            } else {
+                item
+            }
+        }
+        _lanScanProgress.value = _lanScanProgress.value.copy(hosts = updatedHosts)
+        _selectedHost.value = updatedHosts.firstOrNull { it.ip == host.ip }
+    }
+
+    fun buildShareReportText(): String {
+        val info = _wifiInfo.value
+        val scan = _lanScanProgress.value
+        return ScanHistoryStore.formatScanReportText(
+            ssid = info.ssid,
+            subnetCidr = info.subnetCidr ?: (info.localIp ?: ""),
+            gatewayIp = info.gatewayIp,
+            hosts = scan.hosts,
+            securityScore = scan.networkSecurityScore
+        )
+    }
+
+    fun buildShareReportForRecord(record: SavedScanRecord): String {
+        return ScanHistoryStore.formatScanReportText(
+            ssid = record.ssid,
+            subnetCidr = record.subnetCidr,
+            gatewayIp = record.gatewayIp,
+            hosts = record.hosts,
+            securityScore = record.securityScore,
+            timestampMs = record.timestampMs
+        )
+    }
+
+    // --- Port Scanner ---
+    fun onPortTargetChange(value: String) { _portTarget.value = value }
+    fun onPortPresetChange(preset: PortScanPreset) { _portPreset.value = preset }
+    fun onCustomPortsChange(value: String) { _customPorts.value = value }
+
+    fun togglePortScan() {
+        if (_portScanProgress.value.isScanning) {
+            portScanJob?.cancel()
+            _portScanProgress.value = _portScanProgress.value.copy(isScanning = false)
+            return
+        }
+        val ports = PortScannerEngine.portsForPreset(_portPreset.value, _customPorts.value)
+        portScanJob = viewModelScope.launch {
+            PortScannerEngine.scanPorts(
+                target = _portTarget.value,
+                ports = ports,
+                timeoutMs = (_settings.value.probeTimeoutMs + 120).coerceAtLeast(320)
+            ).collect { progress ->
+                _portScanProgress.value = progress
+            }
+        }
+    }
+
+    // --- Ping ---
+    fun onPingTargetChange(value: String) { _pingTarget.value = value }
+
+    fun togglePing() {
+        if (_isPinging.value) {
+            pingJob?.cancel()
+            _isPinging.value = false
+            return
+        }
+        pingJob = viewModelScope.launch {
+            _isPinging.value = true
+            try {
+                PingEngine.pingFlow(_pingTarget.value, count = 15, intervalMs = 650L).collect { summary ->
+                    _pingSummary.value = summary
+                }
+            } finally {
+                _isPinging.value = false
+            }
+        }
+    }
+
+    // --- Traceroute ---
+    fun onTracerouteTargetChange(value: String) { _tracerouteTarget.value = value }
+
+    fun toggleTraceroute() {
+        if (_tracerouteProgress.value.isRunning) {
+            tracerouteJob?.cancel()
+            _tracerouteProgress.value = _tracerouteProgress.value.copy(isRunning = false)
+            return
+        }
+        tracerouteJob = viewModelScope.launch {
+            TracerouteEngine.traceFlow(_tracerouteTarget.value, maxHops = 22).collect { progress ->
+                _tracerouteProgress.value = progress
+            }
+        }
+    }
+
+    // --- Wi-Fi Analyzer ---
+    fun scanWifiAnalyzer() {
+        viewModelScope.launch {
+            val hasPerm = networkProvider.hasWifiLocationPermissions()
+            _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(isLoading = true, hasPermission = hasPerm)
+            _wifiAnalyzerState.value = WifiAnalyzerEngine.scanNearbyNetworks(
+                context = getApplication(),
+                hasPermission = hasPerm,
+                currentBssid = _wifiInfo.value.bssid
+            )
+        }
+    }
+
+    // --- Speed Test ---
+    fun toggleSpeedTest() {
+        if (_speedTestState.value.isRunning) {
+            speedTestJob?.cancel()
+            _speedTestState.value = _speedTestState.value.copy(
+                isRunning = false,
+                phase = "Teste interrompido"
+            )
+            return
+        }
+        speedTestJob = viewModelScope.launch {
+            SpeedTestEngine.runSpeedTest().collect { state ->
+                _speedTestState.value = state
+            }
+        }
+    }
+
+    // --- IP Recon (OSINT Público) ---
+    fun onIpIntelTargetChange(value: String) { _ipIntelTarget.value = value }
+
+    fun runIpIntel() {
+        viewModelScope.launch {
+            _isIpIntelLoading.value = true
+            _ipIntelResult.value = IpIntelEngine.investigate(_ipIntelTarget.value)
+            _isIpIntelLoading.value = false
+        }
+    }
+
+    // --- DNS ---
+    fun onDnsTargetChange(value: String) { _dnsTarget.value = value }
+
+    fun runDnsLookup() {
+        viewModelScope.launch {
+            _isDnsLoading.value = true
+            _dnsResult.value = DnsLookupEngine.lookup(_dnsTarget.value)
+            _isDnsLoading.value = false
+        }
+    }
+
+    // --- HTTP / TLS Audit ---
+    fun onHttpTargetChange(value: String) { _httpTarget.value = value }
+
+    fun runHttpAudit() {
+        viewModelScope.launch {
+            _isHttpLoading.value = true
+            _httpResult.value = HttpTlsAuditEngine.audit(_httpTarget.value)
+            _isHttpLoading.value = false
+        }
+    }
+
+    // --- Wake-on-LAN ---
+    fun onWolMacChange(value: String) { _wolMac.value = value }
+    fun onWolBroadcastChange(value: String) { _wolBroadcast.value = value }
+
+    fun sendWolPacket() {
+        viewModelScope.launch {
+            val result = WakeOnLanEngine.sendMagicPacket(_wolMac.value, _wolBroadcast.value)
+            _wolStatus.value = result.fold(
+                onSuccess = { true to it },
+                onFailure = { false to (it.message ?: "Falha ao enviar Magic Packet") }
+            )
+        }
+    }
+
+    // --- Calculadoras CIDR / MAC ---
+    fun onCidrInputChange(value: String) {
+        _cidrInput.value = value
+        _subnetResult.value = SubnetAndMacUtils.calculateSubnet(value)
+    }
+
+    fun onMacInputChange(value: String) {
+        _macInput.value = value
+        _macResult.value = SubnetAndMacUtils.analyzeMac(value)
+    }
+
+    // --- Deep-links ---
+    fun openPortScanFor(ip: String) {
+        _selectedHost.value = null
+        _portTarget.value = ip
+        _activeTab.value = MainTab.TOOLS
+        _activeToolTab.value = ToolTab.PORTS
+        if (_portScanProgress.value.isScanning) portScanJob?.cancel()
+        _portScanProgress.value = PortScanProgress(isScanning = false)
+        togglePortScan()
+    }
+
+    fun openPingFor(ip: String) {
+        _selectedHost.value = null
+        _pingTarget.value = ip
+        _activeTab.value = MainTab.TOOLS
+        _activeToolTab.value = ToolTab.PING
+        if (_isPinging.value) pingJob?.cancel()
+        _isPinging.value = false
+        togglePing()
+    }
+
+    fun openTracerouteFor(target: String) {
+        _selectedHost.value = null
+        _tracerouteTarget.value = target
+        _activeTab.value = MainTab.TOOLS
+        _activeToolTab.value = ToolTab.TRACEROUTE
+        if (_tracerouteProgress.value.isRunning) tracerouteJob?.cancel()
+        _tracerouteProgress.value = TracerouteProgress(isRunning = false)
+        toggleTraceroute()
+    }
+
+    fun openIpReconFor(ipOrDomain: String) {
+        _selectedHost.value = null
+        _ipIntelTarget.value = ipOrDomain
+        _activeTab.value = MainTab.TOOLS
+        _activeToolTab.value = ToolTab.IP_RECON
+        runIpIntel()
+    }
+
+    fun openHttpAuditFor(target: String) {
+        val openPorts = _selectedHost.value?.openPorts ?: emptyList()
+        _selectedHost.value = null
+        val url = if (443 in openPorts) "https://$target" else "http://$target"
+        _httpTarget.value = url
+        _activeTab.value = MainTab.TOOLS
+        _activeToolTab.value = ToolTab.HTTP_TLS
+        runHttpAudit()
+    }
+
+    fun openWolFor(mac: String) {
+        _selectedHost.value = null
+        _wolMac.value = mac
+        _activeTab.value = MainTab.TOOLS
+        _activeToolTab.value = ToolTab.WOL
+    }
+
+    fun openMacLookupFor(mac: String) {
+        _selectedHost.value = null
+        onMacInputChange(mac)
+        _activeTab.value = MainTab.TOOLS
+        _activeToolTab.value = ToolTab.CIDR_MAC
+    }
+
+    // --- Histórico e Ajustes ---
+    fun deleteHistoryRecord(id: String) {
+        _scanHistory.value = historyStore.deleteRecord(id)
+    }
+
+    fun clearHistory() {
+        _scanHistory.value = historyStore.clearHistory()
+    }
+
+    fun updateProbeTimeout(timeoutMs: Int) {
+        val updated = _settings.value.copy(probeTimeoutMs = timeoutMs)
+        _settings.value = updated
+        historyStore.saveSettings(updated)
+    }
+
+    fun updateAutoPublicIp(enabled: Boolean) {
+        val updated = _settings.value.copy(autoFetchPublicIp = enabled)
+        _settings.value = updated
+        historyStore.saveSettings(updated)
+        if (enabled) refreshNetworkInfo(fetchPublicIp = true)
+    }
+
+    fun updateDefaultPreset(preset: PortScanPreset) {
+        val updated = _settings.value.copy(defaultPortPreset = preset)
+        _settings.value = updated
+        _portPreset.value = preset
+        historyStore.saveSettings(updated)
+    }
+
+    // --- Fase 2: Conector Backend Argos + Cloudflare Access ---
+    fun updateBackendConnectionSettings(
+        serverUrl: String,
+        apiToken: String,
+        cfClientId: String,
+        cfClientSecret: String
+    ) {
+        val updated = _settings.value.copy(
+            serverUrl = serverUrl.trim().trimEnd('/'),
+            apiToken = apiToken.trim(),
+            cfAccessClientId = cfClientId.trim(),
+            cfAccessClientSecret = cfClientSecret.trim()
+        )
+        _settings.value = updated
+        historyStore.saveSettings(updated)
+    }
+
+    fun testBackendConnection() {
+        viewModelScope.launch {
+            _backendStatus.value = ArgosBackendStatus(isChecking = true)
+            _backendStatus.value = ArgosBackendClient.testConnection(_settings.value)
+        }
+    }
+
+    // --- Fase 2: Omni-Hunter & Dossiê IA ---
+    fun onOmniQueryChange(query: String) {
+        _omniQuery.value = query
+    }
+
+    fun runOmniHunter(queryOverride: String? = null) {
+        val q = (queryOverride ?: _omniQuery.value).trim()
+        if (queryOverride != null) _omniQuery.value = q
+        viewModelScope.launch {
+            val finalState = ArgosBackendClient.runOmniSearchWithPolling(
+                settings = _settings.value,
+                query = q,
+                onStatusUpdate = { progress -> _omniState.value = progress }
+            )
+            _omniState.value = finalState
+        }
+    }
+
+    fun requestOmniAiDossier() {
+        val current = _omniState.value
+        val cid = current.caseId
+        val raw = current.rawDossierJson
+        if (cid.isNullOrBlank() && raw == null) return
+
+        viewModelScope.launch {
+            _omniState.value = current.copy(isGeneratingAi = true, error = null)
+            if (!cid.isNullOrBlank()) {
+                val res = ArgosBackendClient.consolidateCaseReport(_settings.value, cid)
+                res.fold(
+                    onSuccess = { consolidated ->
+                        _omniState.value = _omniState.value.copy(
+                            isGeneratingAi = false,
+                            consolidatedReport = consolidated,
+                            aiBriefing = consolidated.executiveSummary,
+                            aiRiskLevel = "${consolidated.riskLevel} (${consolidated.riskScore}/100)"
+                        )
+                    },
+                    onFailure = { err ->
+                        _omniState.value = _omniState.value.copy(
+                            isGeneratingAi = false,
+                            error = "Falha na consolidação IA: ${err.message}"
+                        )
+                    }
+                )
+            } else if (raw != null) {
+                val (briefing, risk) = ArgosBackendClient.requestAiAssessment(_settings.value, raw)
+                _omniState.value = _omniState.value.copy(
+                    isGeneratingAi = false,
+                    aiBriefing = briefing,
+                    aiRiskLevel = risk
+                )
+            }
+        }
+    }
+
+    fun openOmniHunterFor(entity: String) {
+        _selectedHost.value = null
+        _omniQuery.value = entity
+        _activeTab.value = MainTab.INTEL
+        _activeIntelSubTab.value = IntelSubTab.OMNI
+        runOmniHunter(entity)
+    }
+
+    // --- BFF Thin-Client: Casos OSINT ---
+    fun onCaseSearchQueryChange(query: String) {
+        _caseSearchQuery.value = query
+    }
+
+    fun loadCases(queryOverride: String? = null) {
+        val q = (queryOverride ?: _caseSearchQuery.value).trim()
+        viewModelScope.launch {
+            _isLoadingCases.value = true
+            _caseActionMessage.value = null
+            val res = ArgosBackendClient.fetchCases(_settings.value, query = q)
+            _isLoadingCases.value = false
+            res.fold(
+                onSuccess = { _cases.value = it },
+                onFailure = { _caseActionMessage.value = "Erro ao carregar casos: ${it.message}" }
+            )
+        }
+    }
+
+    fun openCase(caseId: String) {
+        viewModelScope.launch {
+            _isLoadingCaseDetail.value = true
+            _caseActionMessage.value = null
+            val res = ArgosBackendClient.fetchCaseDetail(_settings.value, caseId)
+            _isLoadingCaseDetail.value = false
+            res.fold(
+                onSuccess = { _selectedCase.value = it },
+                onFailure = { _caseActionMessage.value = "Erro ao abrir caso: ${it.message}" }
+            )
+        }
+    }
+
+    fun closeCaseDetail() {
+        _selectedCase.value = null
+    }
+
+    fun saveCaseNotes(caseId: String, notes: String, addPivot: String? = null) {
+        viewModelScope.launch {
+            _caseActionMessage.value = "Salvando notas no servidor..."
+            val res = ArgosBackendClient.updateCaseNotes(_settings.value, caseId, notes, addPivot)
+            res.fold(
+                onSuccess = { updated ->
+                    _selectedCase.value = updated
+                    _caseActionMessage.value = "Notas atualizadas no PostgreSQL."
+                },
+                onFailure = { _caseActionMessage.value = "Falha ao salvar notas: ${it.message}" }
+            )
+        }
+    }
+
+    fun consolidateSelectedCase() {
+        val current = _selectedCase.value ?: return
+        viewModelScope.launch {
+            _isConsolidatingCase.value = true
+            _caseActionMessage.value = "Consolidando dossiê com IA no servidor..."
+            val res = ArgosBackendClient.consolidateCaseReport(_settings.value, current.id)
+            _isConsolidatingCase.value = false
+            res.fold(
+                onSuccess = { report ->
+                    _selectedCase.value = current.copy(aiReport = report)
+                    _cases.value = _cases.value.map {
+                        if (it.id == current.id) it.copy(hasAiReport = true, riskLevel = report.riskLevel) else it
+                    }
+                    _caseActionMessage.value = "Relatório consolidado (${report.riskLevel} • ${report.riskScore}/100)."
+                },
+                onFailure = { _caseActionMessage.value = "Erro na consolidação IA: ${it.message}" }
+            )
+        }
+    }
+
+    fun deleteSelectedCase(caseId: String) {
+        viewModelScope.launch {
+            val res = ArgosBackendClient.deleteCase(_settings.value, caseId)
+            res.fold(
+                onSuccess = {
+                    _cases.value = _cases.value.filterNot { it.id == caseId }
+                    if (_selectedCase.value?.id == caseId) _selectedCase.value = null
+                    _caseActionMessage.value = "Caso removido do servidor."
+                },
+                onFailure = { _caseActionMessage.value = "Erro ao excluir caso: ${it.message}" }
+            )
+        }
+    }
+
+    fun exportSelectedCaseReport(caseId: String, onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            _caseActionMessage.value = "Gerando relatório Markdown no servidor..."
+            val res = ArgosBackendClient.exportCaseReport(_settings.value, caseId, format = "md")
+            res.fold(
+                onSuccess = { md ->
+                    _caseActionMessage.value = null
+                    onReady(md)
+                },
+                onFailure = { _caseActionMessage.value = "Erro ao exportar: ${it.message}" }
+            )
+        }
+    }
+
+    // --- BFF Thin-Client: Instagram Scan & Chat IA ---
+    fun onInstagramUsernameChange(username: String) {
+        _instagramUsername.value = username
+    }
+
+    fun startInstagramScan(maxPosts: Int = 12) {
+        val target = _instagramUsername.value.trim()
+        viewModelScope.launch {
+            _instagramChatMessages.value = emptyList()
+            val finalState = ArgosBackendClient.runInstagramScanWithPolling(
+                settings = _settings.value,
+                username = target,
+                maxPosts = maxPosts,
+                onStatusUpdate = { progress -> _instagramScan.value = progress }
+            )
+            _instagramScan.value = finalState
+            if (finalState.reportId != null) {
+                loadInstagramReports()
+            }
+        }
+    }
+
+    fun loadInstagramReports() {
+        viewModelScope.launch {
+            _isLoadingInstagramReports.value = true
+            val res = ArgosBackendClient.fetchInstagramReports(_settings.value)
+            _isLoadingInstagramReports.value = false
+            res.onSuccess { _instagramReports.value = it }
+        }
+    }
+
+    fun selectInstagramReport(reportId: String) {
+        viewModelScope.launch {
+            _instagramChatMessages.value = emptyList()
+            _instagramScan.value = InstagramScanState(isRunning = true, statusLabel = "Carregando resumo #$reportId...")
+            val res = ArgosBackendClient.fetchInstagramReportDetail(_settings.value, reportId)
+            res.fold(
+                onSuccess = { sum ->
+                    _instagramUsername.value = sum.username
+                    _instagramScan.value = InstagramScanState(
+                        isRunning = false,
+                        username = sum.username,
+                        statusLabel = "Relatório carregado",
+                        reportId = sum.id.ifBlank { reportId },
+                        summary = sum,
+                        aiDiagnosis = sum.aiSummary
+                    )
+                },
+                onFailure = { err ->
+                    _instagramScan.value = InstagramScanState(error = "Erro ao carregar relatório: ${err.message}")
+                }
+            )
+        }
+    }
+
+    fun runInstagramAiDiagnose() {
+        val current = _instagramScan.value
+        val rid = current.reportId ?: current.summary?.id?.ifBlank { null } ?: return
+        viewModelScope.launch {
+            _instagramScan.value = current.copy(isGeneratingAi = true, error = null)
+            val res = ArgosBackendClient.requestInstagramAiDiagnose(_settings.value, rid)
+            res.fold(
+                onSuccess = { diag ->
+                    _instagramScan.value = _instagramScan.value.copy(isGeneratingAi = false, aiDiagnosis = diag)
+                },
+                onFailure = { err ->
+                    _instagramScan.value = _instagramScan.value.copy(
+                        isGeneratingAi = false,
+                        error = "Erro no diagnóstico IA: ${err.message}"
+                    )
+                }
+            )
+        }
+    }
+
+    fun sendInstagramChatMessage(message: String) {
+        val clean = message.trim()
+        val current = _instagramScan.value
+        val rid = current.reportId ?: current.summary?.id?.ifBlank { null } ?: return
+        if (clean.isBlank() || _isSendingInstagramChat.value) return
+
+        val prevHistory = _instagramChatMessages.value
+        val updatedHistory = prevHistory + AiChatMessage(role = "user", content = clean)
+        _instagramChatMessages.value = updatedHistory
+
+        viewModelScope.launch {
+            _isSendingInstagramChat.value = true
+            val res = ArgosBackendClient.sendInstagramAiChat(
+                settings = _settings.value,
+                reportId = rid,
+                message = clean,
+                history = prevHistory
+            )
+            _isSendingInstagramChat.value = false
+            res.fold(
+                onSuccess = { reply ->
+                    _instagramChatMessages.value = _instagramChatMessages.value + AiChatMessage(role = "assistant", content = reply)
+                },
+                onFailure = { err ->
+                    _instagramChatMessages.value = _instagramChatMessages.value + AiChatMessage(
+                        role = "assistant",
+                        content = "Erro ao consultar IA: ${err.message}"
+                    )
+                }
+            )
+        }
+    }
+
+    // --- Fase 2: Enriquecimento 1-toque & Persistência de Casos ---
+    fun syncCurrentLanScanToBackend() {
+        val info = _wifiInfo.value
+        val hosts = _lanScanProgress.value.hosts
+        if (hosts.isEmpty()) return
+        viewModelScope.launch {
+            _syncCaseStatus.value = "Enviando captura LAN para o PostgreSQL do Argos..."
+            val res = ArgosBackendClient.saveLanScanOrHostCase(
+                settings = _settings.value,
+                title = "LAN Scan: ${info.ssid} (${hosts.size} hosts)",
+                ssid = info.ssid,
+                subnetCidr = info.subnetCidr ?: (info.localIp ?: ""),
+                hosts = hosts
+            )
+            _syncCaseStatus.value = res.fold(
+                onSuccess = { it },
+                onFailure = { "Erro ao sincronizar: ${it.message}" }
+            )
+        }
+    }
+
+    fun syncSingleHostToBackend(host: DiscoveredHost) {
+        val info = _wifiInfo.value
+        viewModelScope.launch {
+            _syncCaseStatus.value = "Salvando host ${host.ip} no servidor Argos..."
+            val res = ArgosBackendClient.saveLanScanOrHostCase(
+                settings = _settings.value,
+                title = "Host Recon: ${host.displayName} (${host.ip})",
+                ssid = info.ssid,
+                subnetCidr = info.subnetCidr ?: host.ip,
+                hosts = listOf(host),
+                notes = "Host exportado via 1-toque do Argos Android"
+            )
+            _syncCaseStatus.value = res.fold(
+                onSuccess = { it },
+                onFailure = { "Erro ao salvar host: ${it.message}" }
+            )
+        }
+    }
+
+    // --- Fase 2: Share-to-Forensics (Android ACTION_SEND e Seletor de Arquivo) ---
+    fun handleSharedFileUri(uri: Uri) {
+        _activeTab.value = MainTab.TOOLS
+        _activeToolTab.value = ToolTab.FORENSICS
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val filename = resolveFileName(app, uri) ?: "artefato_compartilhado.bin"
+            _forensicsState.value = ForensicsArtifactState(
+                isRunning = true,
+                filename = filename
+            )
+            val bytes = runCatching {
+                app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+
+            if (bytes == null || bytes.isEmpty()) {
+                _forensicsState.value = ForensicsArtifactState(
+                    filename = filename,
+                    error = "Não foi possível ler os bytes do arquivo selecionado."
+                )
+                return@launch
+            }
+            _forensicsState.value = ArgosBackendClient.uploadFileForForensics(
+                settings = _settings.value,
+                filename = filename,
+                fileBytes = bytes
+            )
+        }
+    }
+
+    fun handleSharedTextForOmni(sharedText: String) {
+        val clean = sharedText.trim()
+        if (clean.isBlank()) return
+        _activeTab.value = MainTab.TOOLS
+        _activeToolTab.value = ToolTab.OMNI_HUNTER
+        runOmniHunter(clean)
+    }
+
+    private fun resolveFileName(app: Application, uri: Uri): String? {
+        return runCatching {
+            app.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && cursor.moveToFirst()) {
+                    cursor.getString(nameIndex)
+                } else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
+    }
+
+    // --- Fase 2 (Pilar 3): Modo Sentinela em Background (WorkManager) ---
+    fun updateSentinelMode(enabled: Boolean, intervalMinutes: Int = _settings.value.sentinelIntervalMinutes) {
+        val updated = _settings.value.copy(
+            sentinelEnabled = enabled,
+            sentinelIntervalMinutes = intervalMinutes.coerceIn(15, 360)
+        )
+        _settings.value = updated
+        historyStore.saveSettings(updated)
+        SentinelScanWorker.scheduleOrCancel(
+            context = getApplication(),
+            enabled = updated.sentinelEnabled,
+            intervalMinutes = updated.sentinelIntervalMinutes
+        )
+    }
+
+    // --- Fase 2 (Pilar 3): Comparativo (Diff) no Histórico ---
+    fun computeHistoryDiff(older: SavedScanRecord, newer: SavedScanRecord) {
+        val oldByKey = older.hosts.associateBy { it.overrideKey }
+        val newByKey = newer.hosts.associateBy { it.overrideKey }
+
+        val added = newer.hosts.filter { it.overrideKey !in oldByKey }
+        val removed = older.hosts.filter { it.overrideKey !in newByKey }
+        val portChanged = mutableListOf<Triple<DiscoveredHost, List<Int>, List<Int>>>()
+
+        newer.hosts.forEach { nh ->
+            val oh = oldByKey[nh.overrideKey]
+            if (oh != null && oh.openPorts.toSet() != nh.openPorts.toSet()) {
+                portChanged.add(Triple(nh, oh.openPorts, nh.openPorts))
+            }
+        }
+
+        _diffReport.value = ScanDiffReport(
+            baseRecord = older,
+            targetRecord = newer,
+            addedHosts = added,
+            removedHosts = removed,
+            portChangedHosts = portChanged
+        )
+    }
+
+    fun clearHistoryDiff() {
+        _diffReport.value = null
+    }
+}

@@ -348,6 +348,21 @@ async def test_deep_data_breach_and_kanonymity_password(monkeypatch):
                 "fields": ["email", "password", "phone"],
                 "sources": [{"name": "LinkedIn", "date": "2021-06"}],
             })
+        if "cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-domain" in u:
+            return DummyResp(200, {
+                "total": 633,
+                "employees": 142,
+                "users": 491,
+                "third_parties": 38,
+                "last_employee_compromised": "2026-10-14T08:12:00.000Z",
+                "employeePasswords": {"too_weak": {"perc": 12.4}, "weak": {"perc": 18.6}},
+                "stealerFamilies": {"RedLine": 210, "Lumma": 165, "Raccoon": 90, "total": 465},
+                "data": {
+                    "employees_urls": [{"url": "https://sso.empresa.com.br/adfs/ls", "occurrence": 48, "type": "Employee"}],
+                    "clients_urls": [{"url": "https://portal.empresa.com.br/login", "occurrence": 112, "type": "Client"}],
+                },
+                "thirdPartyDomains": [{"domain": "microsoftonline.com", "occurrence": 29}],
+            })
         if "hudsonrock.com" in u:
             return DummyResp(200, {
                 "stealers": [
@@ -384,6 +399,20 @@ async def test_deep_data_breach_and_kanonymity_password(monkeypatch):
     raw_dump_json = str(breach_res)
     assert "SenhaUltraSecreta99" not in raw_dump_json
     assert len(breach_res["sources_audited"]) == 4
+    assert all(src.get("proof_url") for src in breach_res["sources_audited"])
+
+    # Audita também o modo Domínio Corporativo (HudsonRock search-by-domain com 633 hits, URLs SSO e famílias)
+    dom_breach = await lookup_data_breaches_deep("empresa.com.br", "domain")
+    assert dom_breach["risk_level"] == "CRITICAL"
+    assert dom_breach["stealers_found"] == 633
+    dsi = dom_breach["domain_stealer_intel"]
+    assert dsi is not None
+    assert dsi["employees_compromised"] == 142
+    assert dsi["users_compromised"] == 491
+    assert dsi["weak_employee_passwords_pct"] == 31.0
+    assert dsi["employees_urls"][0]["url"] == "https://sso.empresa.com.br/adfs/ls"
+    assert dsi["stealer_families"][0]["family"] == "RedLine"
+    assert "cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-domain" in dsi["raw_api_proof_url"]
 
     pwd_res = await check_pwned_password_kanonymity(target_pwd)
     assert pwd_res["status"] == "success"

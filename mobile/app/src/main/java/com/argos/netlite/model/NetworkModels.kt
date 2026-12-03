@@ -1,0 +1,484 @@
+package com.argos.netlite.model
+
+enum class DeviceType(val label: String) {
+    ROUTER("Roteador / Gateway"),
+    PHONE("Smartphone / Tablet"),
+    COMPUTER("Computador / Notebook"),
+    TV_MEDIA("Smart TV / Mídia"),
+    PRINTER("Impressora / Scanner"),
+    CAMERA_IOT("Câmera / Segurança"),
+    SERVER_NAS("Servidor / NAS"),
+    SMART_HOME("Casa Inteligente / IoT"),
+    UNKNOWN("Dispositivo na Rede")
+}
+
+enum class RiskLevel(val label: String) {
+    SAFE("Seguro"),
+    MEDIUM("Atenção"),
+    HIGH("Alerta")
+}
+
+data class HostSecurityFinding(
+    val port: Int,
+    val title: String,
+    val detail: String,
+    val risk: RiskLevel
+)
+
+data class DeviceProfileOverride(
+    val key: String,
+    val customName: String = "",
+    val isTrusted: Boolean = false,
+    val customType: DeviceType? = null
+)
+
+data class WifiNetworkInfo(
+    val isConnected: Boolean = false,
+    val isWifi: Boolean = false,
+    val ssid: String = "Desconectado",
+    val bssid: String? = null,
+    val hasLocationPermission: Boolean = false,
+    val needsLocationForSsid: Boolean = false,
+    val localIp: String? = null,
+    val prefixLength: Int = 24,
+    val subnetMask: String? = null,
+    val subnetCidr: String? = null,
+    val gatewayIp: String? = null,
+    val dnsServers: List<String> = emptyList(),
+    val rssiDbm: Int? = null,
+    val signalPercent: Int? = null,
+    val linkSpeedMbps: Int? = null,
+    val frequencyMhz: Int? = null,
+    val publicIp: String? = null,
+    val publicIsp: String? = null,
+    val publicLocation: String? = null,
+    val isFetchingPublicIp: Boolean = false
+)
+
+data class DiscoveredHost(
+    val ip: String,
+    val isGateway: Boolean = false,
+    val isSelf: Boolean = false,
+    val isNewInScan: Boolean = false,
+    val hostname: String? = null,
+    val mdnsName: String? = null,
+    val ssdpFriendlyName: String? = null,
+    val ssdpManufacturer: String? = null,
+    val ssdpModel: String? = null,
+    val ssdpServer: String? = null,
+    val netbiosName: String? = null,
+    val httpTitle: String? = null,
+    val httpServer: String? = null,
+    val tlsCommonName: String? = null,
+    val onvifModel: String? = null,
+    val snmpSysName: String? = null,
+    val snmpSysDescr: String? = null,
+    val customName: String? = null,
+    val isTrusted: Boolean = false,
+    val mac: String? = null,
+    val vendor: String? = null,
+    val isRandomizedMac: Boolean = false,
+    val latencyMs: Double? = null,
+    val openPorts: List<Int> = emptyList(),
+    val services: List<String> = emptyList(),
+    val discoverySources: Set<String> = emptySet(),
+    val securityFindings: List<HostSecurityFinding> = emptyList(),
+    val riskLevel: RiskLevel = RiskLevel.SAFE,
+    val deviceType: DeviceType = DeviceType.UNKNOWN
+) {
+    val overrideKey: String
+        get() = mac?.takeIf { it.isNotBlank() }?.uppercase() ?: "ip:$ip"
+
+    val displayName: String
+        get() = when {
+            !customName.isNullOrBlank() -> customName
+            !onvifModel.isNullOrBlank() -> onvifModel
+            !snmpSysName.isNullOrBlank() -> snmpSysName
+            !ssdpFriendlyName.isNullOrBlank() -> ssdpFriendlyName
+            !mdnsName.isNullOrBlank() -> mdnsName.removeSuffix(".local").removeSuffix(".")
+            !httpTitle.isNullOrBlank() -> httpTitle
+            !netbiosName.isNullOrBlank() -> netbiosName
+            !tlsCommonName.isNullOrBlank() -> tlsCommonName
+            !hostname.isNullOrBlank() && hostname != ip -> hostname
+            isGateway -> "Gateway / Roteador"
+            isSelf -> "Este Dispositivo (Android)"
+            !vendor.isNullOrBlank() -> vendor
+            else -> ip
+        }
+}
+
+data class LanScanProgress(
+    val isScanning: Boolean = false,
+    val scannedCount: Int = 0,
+    val totalCount: Int = 0,
+    val phaseLabel: String = "Pronto",
+    val wasSubnetCapped: Boolean = false,
+    val hosts: List<DiscoveredHost> = emptyList(),
+    val networkSecurityScore: Int = 100,
+    val highRiskCount: Int = 0,
+    val mediumRiskCount: Int = 0,
+    val elapsedMs: Long = 0L,
+    val error: String? = null
+)
+
+enum class PortScanPreset(val label: String, val description: String) {
+    TOP_25("Top 25", "Portas essenciais (SSH, HTTP/S, SMB, RDP, DNS...)"),
+    TOP_100("Top 100", "Varredura abrangente de serviços e IoT"),
+    WEB_REMOTE("Web / Remoto", "SSH, RDP, VNC, HTTP/S e portas dev"),
+    CUSTOM("Personalizado", "Lista ou intervalo ex: 22,80,8000-8090")
+}
+
+data class PortResult(
+    val port: Int,
+    val serviceName: String,
+    val banner: String? = null,
+    val latencyMs: Long = 0L
+)
+
+data class PortScanProgress(
+    val isScanning: Boolean = false,
+    val target: String = "",
+    val resolvedIp: String? = null,
+    val scannedCount: Int = 0,
+    val totalCount: Int = 0,
+    val openPorts: List<PortResult> = emptyList(),
+    val elapsedMs: Long = 0L,
+    val error: String? = null
+)
+
+data class PingSample(
+    val sequence: Int,
+    val success: Boolean,
+    val latencyMs: Double? = null,
+    val method: String = "ICMP",
+    val message: String = ""
+)
+
+data class PingSummary(
+    val target: String = "",
+    val resolvedIp: String? = null,
+    val sent: Int = 0,
+    val received: Int = 0,
+    val lossPercent: Double = 0.0,
+    val minMs: Double? = null,
+    val avgMs: Double? = null,
+    val maxMs: Double? = null,
+    val jitterMs: Double? = null,
+    val samples: List<PingSample> = emptyList(),
+    val error: String? = null
+)
+
+data class TracerouteHop(
+    val ttl: Int,
+    val ip: String?,
+    val hostname: String?,
+    val latencyMs: Double?,
+    val reachedTarget: Boolean,
+    val timedOut: Boolean
+)
+
+data class TracerouteProgress(
+    val isRunning: Boolean = false,
+    val target: String = "",
+    val resolvedIp: String? = null,
+    val hops: List<TracerouteHop> = emptyList(),
+    val completed: Boolean = false,
+    val error: String? = null
+)
+
+data class WifiAccessPoint(
+    val ssid: String,
+    val bssid: String,
+    val rssiDbm: Int,
+    val signalPercent: Int,
+    val frequencyMhz: Int,
+    val channel: Int,
+    val band: String,
+    val channelWidthMhz: Int,
+    val securityType: String,
+    val isOpen: Boolean,
+    val vendor: String?,
+    val isCurrentAp: Boolean
+)
+
+data class WifiChannelStat(
+    val channel: Int,
+    val band: String,
+    val apCount: Int,
+    val strongestDbm: Int
+)
+
+data class WifiAnalyzerState(
+    val isLoading: Boolean = false,
+    val hasPermission: Boolean = false,
+    val accessPoints: List<WifiAccessPoint> = emptyList(),
+    val channelStats24: List<WifiChannelStat> = emptyList(),
+    val channelStats5: List<WifiChannelStat> = emptyList(),
+    val recommendedChannel24: Int? = null,
+    val recommendedChannel5: Int? = null,
+    val openNetworksCount: Int = 0,
+    val lastUpdatedMs: Long = 0L,
+    val note: String? = null
+)
+
+data class SpeedTestState(
+    val isRunning: Boolean = false,
+    val phase: String = "Pronto",
+    val progress: Float = 0f,
+    val pingMs: Double? = null,
+    val jitterMs: Double? = null,
+    val downloadMbps: Double? = null,
+    val uploadMbps: Double? = null,
+    val qualityLabel: String? = null,
+    val error: String? = null
+)
+
+data class IpIntelResult(
+    val query: String,
+    val resolvedIp: String? = null,
+    val country: String? = null,
+    val city: String? = null,
+    val isp: String? = null,
+    val org: String? = null,
+    val asn: String? = null,
+    val timezone: String? = null,
+    val shodanPorts: List<Int> = emptyList(),
+    val shodanCves: List<String> = emptyList(),
+    val shodanHostnames: List<String> = emptyList(),
+    val shodanTags: List<String> = emptyList(),
+    val shodanCpes: List<String> = emptyList(),
+    val rdapName: String? = null,
+    val rdapRange: String? = null,
+    val rdapCountry: String? = null,
+    val elapsedMs: Long = 0L,
+    val error: String? = null
+)
+
+data class DnsRecordEntry(
+    val type: String,
+    val name: String,
+    val value: String,
+    val ttl: Int? = null
+)
+
+data class DnsLookupResult(
+    val query: String,
+    val isReverseLookup: Boolean = false,
+    val recordsByType: Map<String, List<DnsRecordEntry>> = emptyMap(),
+    val spfRecord: String? = null,
+    val dmarcRecord: String? = null,
+    val resolverUsed: String = "Cloudflare DoH",
+    val elapsedMs: Long = 0L,
+    val error: String? = null
+)
+
+data class HttpTlsAuditResult(
+    val requestedTarget: String,
+    val finalUrl: String? = null,
+    val statusCode: Int? = null,
+    val responseTimeMs: Long? = null,
+    val pageTitle: String? = null,
+    val serverHeader: String? = null,
+    val poweredByHeader: String? = null,
+    val securityScore: Int = 0,
+    val securityGrade: String = "F",
+    val securityHeaders: Map<String, String?> = emptyMap(),
+    val missingHeaders: List<String> = emptyList(),
+    val technologies: List<String> = emptyList(),
+    val tlsAvailable: Boolean = false,
+    val tlsProtocol: String? = null,
+    val tlsCipherSuite: String? = null,
+    val certSubject: String? = null,
+    val certIssuer: String? = null,
+    val certValidFrom: String? = null,
+    val certValidUntil: String? = null,
+    val certDaysRemaining: Long? = null,
+    val certSans: List<String> = emptyList(),
+    val error: String? = null
+)
+
+data class SubnetInfo(
+    val cidr: String,
+    val inputIp: String,
+    val prefixLength: Int,
+    val networkAddress: String,
+    val broadcastAddress: String,
+    val subnetMask: String,
+    val wildcardMask: String,
+    val firstUsableHost: String,
+    val lastUsableHost: String,
+    val totalAddresses: Long,
+    val usableHosts: Long,
+    val ipClass: String,
+    val isPrivate: Boolean
+)
+
+data class MacAnalysisResult(
+    val rawInput: String,
+    val isValid: Boolean,
+    val normalizedMac: String = "",
+    val ouiPrefix: String = "",
+    val vendor: String = "",
+    val isLocallyAdministered: Boolean = false,
+    val isMulticast: Boolean = false,
+    val administrationLabel: String = "",
+    val castLabel: String = "",
+    val error: String? = null
+)
+
+data class SavedScanRecord(
+    val id: String,
+    val timestampMs: Long,
+    val ssid: String,
+    val subnetCidr: String,
+    val gatewayIp: String?,
+    val hostCount: Int,
+    val newDevicesCount: Int,
+    val securityScore: Int = 100,
+    val hosts: List<DiscoveredHost>
+)
+
+data class ScanSettings(
+    val probeTimeoutMs: Int = 260,
+    val defaultPortPreset: PortScanPreset = PortScanPreset.TOP_25,
+    val autoFetchPublicIp: Boolean = true,
+    val serverUrl: String = "https://argos-api.gabesp.com.br",
+    val apiToken: String = "",
+    val cfAccessClientId: String = "",
+    val cfAccessClientSecret: String = "",
+    val sentinelEnabled: Boolean = false,
+    val sentinelIntervalMinutes: Int = 30
+)
+
+data class ArgosBackendStatus(
+    val isChecking: Boolean = false,
+    val isConnected: Boolean = false,
+    val dbEngine: String = "—",
+    val dbConnected: Boolean = false,
+    val aiProvider: String = "—",
+    val aiModel: String = "—",
+    val authEnabled: Boolean = false,
+    val version: String = "—",
+    val message: String? = null,
+    val error: String? = null
+)
+
+data class ConsolidatedAiReport(
+    val riskLevel: String = "MEDIUM",
+    val riskScore: Int = 0,
+    val executiveSummary: String = "",
+    val keyFindings: List<String> = emptyList(),
+    val iocs: List<String> = emptyList(),
+    val recommendedPivots: List<String> = emptyList(),
+    val confidence: String = "MEDIUM",
+    val generatedAt: String? = null
+)
+
+data class MobileCaseItem(
+    val id: String,
+    val title: String,
+    val entityType: String,
+    val riskLevel: String = "UNKNOWN",
+    val nodesCount: Int = 0,
+    val edgesCount: Int = 0,
+    val hasAiReport: Boolean = false,
+    val updatedAt: String? = null
+)
+
+data class MobileCaseDetail(
+    val id: String,
+    val title: String,
+    val entityType: String,
+    val sha256Hash: String? = null,
+    val nodesCount: Int = 0,
+    val edgesCount: Int = 0,
+    val summaryLines: List<String> = emptyList(),
+    val topFindings: List<String> = emptyList(),
+    val iocsSummary: List<String> = emptyList(),
+    val analystNotes: String = "",
+    val pivotsTrail: List<String> = emptyList(),
+    val aiReport: ConsolidatedAiReport? = null,
+    val updatedAt: String? = null
+)
+
+data class InstagramTopPost(
+    val shortcode: String = "",
+    val caption: String = "",
+    val likes: Int = 0,
+    val comments: Int = 0,
+    val mediaType: String = "post",
+    val timestamp: String? = null
+)
+
+data class InstagramReportSummary(
+    val id: String = "",
+    val username: String = "",
+    val fullName: String = "",
+    val biography: String = "",
+    val followers: Int = 0,
+    val following: Int = 0,
+    val postsCount: Int = 0,
+    val engagementRate: Double = 0.0,
+    val avgLikes: Double = 0.0,
+    val avgComments: Double = 0.0,
+    val topPosts: List<InstagramTopPost> = emptyList(),
+    val aiSummary: String? = null,
+    val createdAt: String? = null
+)
+
+data class InstagramScanState(
+    val isRunning: Boolean = false,
+    val username: String = "",
+    val jobId: String? = null,
+    val statusLabel: String = "Pronto",
+    val reportId: String? = null,
+    val summary: InstagramReportSummary? = null,
+    val aiDiagnosis: String? = null,
+    val isGeneratingAi: Boolean = false,
+    val error: String? = null
+)
+
+data class AiChatMessage(
+    val role: String,
+    val content: String
+)
+
+data class OmniHunterState(
+    val isRunning: Boolean = false,
+    val query: String = "",
+    val entityType: String = "",
+    val jobId: String? = null,
+    val statusLabel: String = "Pronto",
+    val caseId: String? = null,
+    val sha256Hash: String? = null,
+    val summaryLines: List<String> = emptyList(),
+    val graphNodesCount: Int = 0,
+    val graphEdgesCount: Int = 0,
+    val rawDossierJson: String? = null,
+    val consolidatedReport: ConsolidatedAiReport? = null,
+    val aiBriefing: String? = null,
+    val aiRiskLevel: String? = null,
+    val isGeneratingAi: Boolean = false,
+    val error: String? = null
+)
+
+data class ForensicsArtifactState(
+    val isRunning: Boolean = false,
+    val filename: String = "",
+    val fileCategory: String = "",
+    val sha256: String = "",
+    val riskScore: Int = 0,
+    val findings: List<String> = emptyList(),
+    val exifGpsSummary: String? = null,
+    val iocsSummary: List<String> = emptyList(),
+    val caseId: String? = null,
+    val error: String? = null
+)
+
+data class ScanDiffReport(
+    val baseRecord: SavedScanRecord,
+    val targetRecord: SavedScanRecord,
+    val addedHosts: List<DiscoveredHost>,
+    val removedHosts: List<DiscoveredHost>,
+    val portChangedHosts: List<Triple<DiscoveredHost, List<Int>, List<Int>>>
+)
