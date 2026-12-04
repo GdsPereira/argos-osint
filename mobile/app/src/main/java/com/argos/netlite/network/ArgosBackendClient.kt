@@ -6,6 +6,7 @@ import com.argos.netlite.model.ConsolidatedAiReport
 import com.argos.netlite.model.DiscoveredHost
 import com.argos.netlite.model.ForensicsArtifactState
 import com.argos.netlite.model.InstagramHighlightItem
+import com.argos.netlite.model.InstagramMediaSlide
 import com.argos.netlite.model.InstagramReportSummary
 import com.argos.netlite.model.InstagramScanState
 import com.argos.netlite.model.InstagramStoryItem
@@ -608,12 +609,28 @@ object ArgosBackendClient {
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val p = arr.optJSONObject(i) ?: continue
+                val slidesArr = p.optJSONArray("media_items")
+                val slides = buildList {
+                    if (slidesArr != null) {
+                        for (j in 0 until slidesArr.length()) {
+                            val s = slidesArr.optJSONObject(j) ?: continue
+                            add(
+                                InstagramMediaSlide(
+                                    imageUrl = s.optString("image_url").ifBlank { null },
+                                    videoUrl = s.optString("video_url").ifBlank { null },
+                                    isVideo = s.optBoolean("is_video", false)
+                                )
+                            )
+                        }
+                    }
+                }
                 add(
                     InstagramTopPost(
                         shortcode = p.optString("shortcode"),
                         url = p.optString("url"),
                         imageUrl = p.optString("image_url").ifBlank { null },
                         videoUrl = p.optString("video_url").ifBlank { null },
+                        mediaItems = slides,
                         caption = p.optString("caption"),
                         likes = p.optInt("likes", 0),
                         comments = p.optInt("comments", 0),

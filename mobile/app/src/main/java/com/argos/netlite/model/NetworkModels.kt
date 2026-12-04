@@ -419,11 +419,18 @@ data class InstagramHighlightItem(
     val items: List<InstagramStoryItem> = emptyList()
 )
 
+data class InstagramMediaSlide(
+    val imageUrl: String? = null,
+    val videoUrl: String? = null,
+    val isVideo: Boolean = false
+)
+
 data class InstagramTopPost(
     val shortcode: String = "",
     val url: String = "",
     val imageUrl: String? = null,
     val videoUrl: String? = null,
+    val mediaItems: List<InstagramMediaSlide> = emptyList(),
     val caption: String = "",
     val likes: Int = 0,
     val comments: Int = 0,

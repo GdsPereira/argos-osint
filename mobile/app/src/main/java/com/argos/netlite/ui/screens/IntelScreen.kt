@@ -800,19 +800,19 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                         }
                     } else {
                         items(summary.topPosts) { post ->
-                            val hasMedia = !post.imageUrl.isNullOrBlank() || !post.videoUrl.isNullOrBlank()
+                            val hasMedia = post.mediaItems.isNotEmpty() || !post.imageUrl.isNullOrBlank() || !post.videoUrl.isNullOrBlank()
+                            val postPayload = AnonMediaPayload(
+                                title = "@${summary.username} • ${post.mediaType}",
+                                subtitle = post.timestamp?.take(16)?.replace("T", " "),
+                                imageUrl = post.imageUrl,
+                                videoUrl = post.videoUrl,
+                                isVideo = post.isVideo,
+                                caption = post.caption,
+                                slides = post.mediaItems
+                            )
                             ArgosGlassCard(
                                 onClick = if (hasMedia) {
-                                    {
-                                        activeAnonMedia = AnonMediaPayload(
-                                            title = "@${summary.username} • ${post.mediaType}",
-                                            subtitle = post.timestamp?.take(16)?.replace("T", " "),
-                                            imageUrl = post.imageUrl,
-                                            videoUrl = post.videoUrl,
-                                            isVideo = post.isVideo,
-                                            caption = post.caption
-                                        )
-                                    }
+                                    { activeAnonMedia = postPayload }
                                 } else null
                             ) {
                                 Row(
@@ -822,6 +822,9 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                                 ) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         IntelBadge(if (post.isVideo) "VIDEO" else post.mediaType.uppercase(), ArgosColors.AccentCyan)
+                                        if (post.mediaItems.size > 1) {
+                                            IntelBadge("${post.mediaItems.size} SLIDES", ArgosColors.AccentIndigo)
+                                        }
                                         post.timestamp?.take(10)?.let {
                                             Text(it, color = ArgosColors.TextMuted, fontSize = 10.sp, fontFamily = MonoFont)
                                         }
@@ -861,23 +864,18 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                                 }
                                 if (hasMedia) {
                                     OutlinedButton(
-                                        onClick = {
-                                            activeAnonMedia = AnonMediaPayload(
-                                                title = "@${summary.username} • ${post.mediaType}",
-                                                subtitle = post.timestamp?.take(16)?.replace("T", " "),
-                                                imageUrl = post.imageUrl,
-                                                videoUrl = post.videoUrl,
-                                                isVideo = post.isVideo,
-                                                caption = post.caption
-                                            )
-                                        },
+                                        onClick = { activeAnonMedia = postPayload },
                                         border = BorderStroke(1.dp, ArgosColors.AccentEmerald.copy(alpha = 0.45f)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Icon(Icons.Rounded.Visibility, contentDescription = null, tint = ArgosColors.AccentEmerald, modifier = Modifier.size(15.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = if (post.isVideo) "Reproduzir Anonimamente" else "Visualizar em Tela Cheia",
+                                            text = when {
+                                                post.mediaItems.size > 1 -> "Ver Carrossel (${post.mediaItems.size} mídias)"
+                                                post.isVideo -> "Reproduzir Anonimamente"
+                                                else -> "Visualizar em Tela Cheia"
+                                            },
                                             color = ArgosColors.AccentEmerald,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
@@ -1030,7 +1028,7 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                                 Text("Posts Marcados (${summary.taggedPosts.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ArgosColors.TextSecondary)
                             }
                             items(summary.taggedPosts) { tp ->
-                                val tpMedia = !tp.imageUrl.isNullOrBlank() || !tp.videoUrl.isNullOrBlank()
+                                val tpMedia = tp.mediaItems.isNotEmpty() || !tp.imageUrl.isNullOrBlank() || !tp.videoUrl.isNullOrBlank()
                                 ArgosGlassCard(
                                     onClick = if (tpMedia) {
                                         {
@@ -1040,7 +1038,8 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                                                 imageUrl = tp.imageUrl,
                                                 videoUrl = tp.videoUrl,
                                                 isVideo = tp.isVideo,
-                                                caption = tp.caption
+                                                caption = tp.caption,
+                                                slides = tp.mediaItems
                                             )
                                         }
                                     } else null

@@ -190,6 +190,30 @@ def _project_case_detail(case_id: str, case_data: dict[str, Any]) -> dict[str, A
     }
 
 
+def _project_post_media_items(p: dict[str, Any], fallback_img: Optional[str], fallback_vid: Optional[str], fallback_is_vid: bool) -> list[dict[str, Any]]:
+    raw_items = p.get("media_items") or []
+    items: list[dict[str, Any]] = []
+    if isinstance(raw_items, list):
+        for it in raw_items[:10]:
+            if not isinstance(it, dict):
+                continue
+            im = str(it.get("image_url") or "").strip() or None
+            vd = str(it.get("video_url") or "").strip() or None
+            if im or vd:
+                items.append({
+                    "image_url": im,
+                    "video_url": vd,
+                    "is_video": bool(it.get("is_video") or vd),
+                })
+    if not items and (fallback_img or fallback_vid):
+        items.append({
+            "image_url": fallback_img,
+            "video_url": fallback_vid,
+            "is_video": fallback_is_vid,
+        })
+    return items
+
+
 def _project_instagram_summary(analysis: dict[str, Any]) -> dict[str, Any]:
     """Projeta uma análise completa do Instagram em perfil + KPIs + posts + stories + destaques + sinais para mobile."""
     info = analysis.get("info") or {}
@@ -206,16 +230,18 @@ def _project_instagram_summary(analysis: dict[str, Any]) -> dict[str, Any]:
         post_url = str(p.get("url") or (f"https://www.instagram.com/p/{shortcode}/" if shortcode else ""))
         img_url = str(p.get("image_url") or p.get("display_url") or p.get("thumbnail_url") or "").strip() or None
         vid_url = str(p.get("video_url") or "").strip() or None
+        is_vid = bool(p.get("is_video") or vid_url or str(p.get("tipo") or "").lower() in ("video", "graphvideo"))
         top_posts.append({
             "shortcode": shortcode,
             "url": post_url,
             "image_url": img_url,
             "video_url": vid_url,
+            "media_items": _project_post_media_items(p, img_url, vid_url, is_vid),
             "caption": caption[:180],
             "likes": int(p.get("curtidas") if p.get("curtidas") is not None else (p.get("likes") or 0)),
             "comments": int(p.get("comentarios") if p.get("comentarios") is not None else (p.get("comments") or 0)),
             "media_type": str(p.get("tipo") or p.get("media_type") or "post"),
-            "is_video": bool(p.get("is_video") or vid_url or str(p.get("tipo") or "").lower() in ("video", "graphvideo")),
+            "is_video": is_vid,
             "timestamp": p.get("data") or p.get("timestamp"),
             "location": str(p.get("local") or p.get("location") or "").strip() or None,
         })
@@ -272,16 +298,18 @@ def _project_instagram_summary(analysis: dict[str, Any]) -> dict[str, Any]:
         t_code = str(t.get("shortcode") or "")
         t_vid = str(t.get("video_url") or "").strip() or None
         t_img = str(t.get("image_url") or t.get("display_url") or t.get("thumbnail_url") or "").strip() or None
+        t_is_vid = bool(t.get("is_video") or t_vid)
         tagged_posts.append({
             "shortcode": t_code,
             "url": str(t.get("url") or (f"https://www.instagram.com/p/{t_code}/" if t_code else "")),
             "image_url": t_img,
             "video_url": t_vid,
+            "media_items": _project_post_media_items(t, t_img, t_vid, t_is_vid),
             "caption": str(t.get("legenda") or t.get("caption") or "").strip().replace("\n", " ")[:120],
             "likes": int(t.get("curtidas") if t.get("curtidas") is not None else (t.get("likes") or 0)),
             "comments": int(t.get("comentarios") if t.get("comentarios") is not None else (t.get("comments") or 0)),
             "media_type": str(t.get("tipo") or t.get("media_type") or "tagged"),
-            "is_video": bool(t.get("is_video") or t_vid),
+            "is_video": t_is_vid,
             "timestamp": t.get("data") or t.get("timestamp"),
             "location": str(t.get("local") or "").strip() or None,
         })

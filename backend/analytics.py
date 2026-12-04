@@ -159,7 +159,7 @@ def analyze(info: dict, posts: list[dict], comments: list[dict],
     for r in rows:
         r.pop("_dt", None)
 
-    top_cols = ("shortcode", "url", "image_url", "video_url", "is_video", "local", "data", "tipo", "curtidas", "comentarios", "interacoes", "legenda")
+    top_cols = ("shortcode", "url", "image_url", "video_url", "media_items", "is_video", "local", "data", "tipo", "curtidas", "comentarios", "interacoes", "legenda")
     top_posts = [{k: r.get(k) for k in top_cols}
                  for r in sorted(rows, key=lambda x: x["interacoes"], reverse=True)[:10]]
 

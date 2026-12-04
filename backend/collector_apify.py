@@ -181,15 +181,61 @@ def _parse_post(p: dict) -> dict:
         or first_img
     )
     video_url = p.get("videoUrl") or p.get("video_url")
+    is_vid = typ == "Video" or bool(video_url or p.get("isVideo"))
+
+    media_items: list[dict[str, Any]] = []
+    raw_children = p.get("childPosts") or p.get("carousel_media") or []
+    if isinstance(raw_children, list) and raw_children:
+        for ch in raw_children[:10]:
+            if isinstance(ch, dict):
+                ch_vid = ch.get("videoUrl") or ch.get("video_url")
+                ch_img = (
+                    ch.get("displayUrl")
+                    or ch.get("display_url")
+                    or ch.get("thumbnailUrl")
+                    or ch.get("thumbnail_url")
+                    or ch.get("imageUrl")
+                    or ch.get("url")
+                )
+                ch_is_vid = (ch.get("type") in ("Video", "GraphVideo")) or bool(ch_vid or ch.get("isVideo"))
+                if ch_img or ch_vid:
+                    media_items.append({
+                        "image_url": ch_img,
+                        "video_url": ch_vid,
+                        "is_video": ch_is_vid,
+                    })
+    if not media_items and isinstance(images_arr, list) and images_arr:
+        for img_item in images_arr[:10]:
+            if isinstance(img_item, str) and img_item.strip():
+                media_items.append({
+                    "image_url": img_item.strip(),
+                    "video_url": None,
+                    "is_video": False,
+                })
+            elif isinstance(img_item, dict):
+                im_u = img_item.get("displayUrl") or img_item.get("url") or img_item.get("imageUrl")
+                if im_u:
+                    media_items.append({
+                        "image_url": im_u,
+                        "video_url": img_item.get("videoUrl") or img_item.get("video_url"),
+                        "is_video": bool(img_item.get("videoUrl") or img_item.get("video_url")),
+                    })
+    if not media_items and (image_url or video_url):
+        media_items.append({
+            "image_url": image_url,
+            "video_url": video_url,
+            "is_video": is_vid,
+        })
 
     return {
         "shortcode": code,
         "url": p.get("url") or f"https://www.instagram.com/p/{code}/",
         "image_url": image_url,
         "video_url": video_url,
+        "media_items": media_items,
         "data": p.get("timestamp") or p.get("takenAt") or p.get("date"),
         "tipo": TIPOS.get(typ, typ),
-        "is_video": typ == "Video" or bool(video_url or p.get("isVideo")),
+        "is_video": is_vid,
         "visualizacoes_video": p.get("videoViewCount") or plays,
         "plays_video": plays,
         "duracao_video": p.get("videoDuration") or p.get("video_duration"),

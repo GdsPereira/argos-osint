@@ -6,6 +6,8 @@ import android.widget.VideoView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,11 +18,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -34,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.argos.netlite.model.InstagramMediaSlide
 import com.argos.netlite.model.ScanSettings
 import com.argos.netlite.network.ArgosBackendClient
 import com.argos.netlite.ui.theme.ArgosColors
@@ -66,7 +74,8 @@ data class AnonMediaPayload(
     val imageUrl: String? = null,
     val videoUrl: String? = null,
     val isVideo: Boolean = false,
-    val caption: String? = null
+    val caption: String? = null,
+    val slides: List<InstagramMediaSlide> = emptyList()
 )
 
 @Composable
@@ -151,22 +160,30 @@ fun ArgosAnonymousMediaDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var cachedVideoFile by remember(media.videoUrl) { mutableStateOf<File?>(null) }
-    var isFetchingVideo by remember(media.videoUrl) {
-        mutableStateOf(media.isVideo && !media.videoUrl.isNullOrBlank())
-    }
-    var videoError by remember(media.videoUrl) { mutableStateOf<String?>(null) }
+    var currentIndex by remember(media) { mutableIntStateOf(0) }
+    val activeSlide = media.slides.getOrNull(currentIndex)
+    val activeImageUrl = activeSlide?.imageUrl ?: media.imageUrl
+    val activeVideoUrl = activeSlide?.videoUrl ?: media.videoUrl
+    val activeIsVideo = activeSlide?.isVideo ?: media.isVideo
 
-    LaunchedEffect(media.videoUrl, media.isVideo) {
-        val vUrl = media.videoUrl
-        if (media.isVideo && !vUrl.isNullOrBlank()) {
+    var cachedVideoFile by remember(activeVideoUrl) { mutableStateOf<File?>(null) }
+    var isFetchingVideo by remember(activeVideoUrl) {
+        mutableStateOf(activeIsVideo && !activeVideoUrl.isNullOrBlank())
+    }
+    var videoError by remember(activeVideoUrl) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(activeVideoUrl, activeIsVideo) {
+        cachedVideoFile = null
+        if (activeIsVideo && !activeVideoUrl.isNullOrBlank()) {
             isFetchingVideo = true
             videoError = null
-            val downloaded = ArgosBackendClient.downloadProxiedVideoToCache(settings, vUrl, context.cacheDir)
+            val downloaded = ArgosBackendClient.downloadProxiedVideoToCache(settings, activeVideoUrl, context.cacheDir)
             if (downloaded == null) {
                 videoError = "Não foi possível carregar o vídeo via proxy do servidor."
             }
             cachedVideoFile = downloaded
+            isFetchingVideo = false
+        } else {
             isFetchingVideo = false
         }
     }
@@ -235,7 +252,7 @@ fun ArgosAnonymousMediaDialog(
 
                 HorizontalDivider(color = ArgosColors.BorderSubtle)
 
-                if (media.isVideo && !media.videoUrl.isNullOrBlank()) {
+                if (activeIsVideo && !activeVideoUrl.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -273,6 +290,10 @@ fun ArgosAnonymousMediaDialog(
                                             }
                                         }
                                     },
+                                    update = { vv ->
+                                        vv.setVideoPath(vFile.absolutePath)
+                                        vv.start()
+                                    },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -281,10 +302,10 @@ fun ArgosAnonymousMediaDialog(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    if (!media.imageUrl.isNullOrBlank()) {
+                                    if (!activeImageUrl.isNullOrBlank()) {
                                         ArgosProxiedImage(
                                             settings = settings,
-                                            remoteUrl = media.imageUrl,
+                                            remoteUrl = activeImageUrl,
                                             contentDescription = media.title,
                                             contentScale = ContentScale.Fit,
                                             modifier = Modifier.fillMaxSize()
@@ -300,10 +321,10 @@ fun ArgosAnonymousMediaDialog(
                             }
                         }
                     }
-                } else if (!media.imageUrl.isNullOrBlank()) {
+                } else if (!activeImageUrl.isNullOrBlank()) {
                     ArgosProxiedImage(
                         settings = settings,
-                        remoteUrl = media.imageUrl,
+                        remoteUrl = activeImageUrl,
                         contentDescription = media.title,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -325,6 +346,70 @@ fun ArgosAnonymousMediaDialog(
                             color = ArgosColors.TextMuted,
                             fontSize = 12.sp
                         )
+                    }
+                }
+
+                if (media.slides.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { if (currentIndex > 0) currentIndex -= 1 },
+                            enabled = currentIndex > 0
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                contentDescription = "Slide anterior",
+                                tint = if (currentIndex > 0) ArgosColors.AccentCyan else ArgosColors.TextMuted
+                            )
+                        }
+                        Surface(
+                            color = ArgosColors.BgElevated,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, ArgosColors.AccentCyan.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = "CARROSSEL ${currentIndex + 1} / ${media.slides.size}",
+                                color = ArgosColors.AccentCyan,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = MonoFont,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { if (currentIndex < media.slides.lastIndex) currentIndex += 1 },
+                            enabled = currentIndex < media.slides.lastIndex
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Próximo slide",
+                                tint = if (currentIndex < media.slides.lastIndex) ArgosColors.AccentCyan else ArgosColors.TextMuted
+                            )
+                        }
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(media.slides) { idx, slide ->
+                            val isSelected = idx == currentIndex
+                            ArgosProxiedImage(
+                                settings = settings,
+                                remoteUrl = slide.imageUrl ?: slide.videoUrl,
+                                contentDescription = "Slide ${idx + 1}",
+                                showVideoBadge = slide.isVideo,
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) ArgosColors.AccentCyan else ArgosColors.BorderSubtle,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { currentIndex = idx }
+                            )
+                        }
                     }
                 }
 
