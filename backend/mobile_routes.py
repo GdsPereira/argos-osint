@@ -33,9 +33,12 @@ class MobileCaseNotesPatch(BaseModel):
 
 class MobileInstagramScanRequest(BaseModel):
     username: str = Field(..., min_length=1)
-    max_posts: int = Field(12, ge=1, le=100)
+    max_posts: int = Field(15, ge=1, le=100)
     mode: Literal["auto", "apify", "insta", "own", "discovery"] = "auto"
     with_comments: bool = False
+    with_stories: bool = True
+    with_highlights: bool = True
+    with_tagged: bool = True
 
 
 class MobileInstagramChatRequest(BaseModel):
@@ -188,24 +191,80 @@ def _project_case_detail(case_id: str, case_data: dict[str, Any]) -> dict[str, A
 
 
 def _project_instagram_summary(analysis: dict[str, Any]) -> dict[str, Any]:
-    """Projeta uma análise completa do Instagram em KPIs + Top 5 posts para mobile."""
+    """Projeta uma análise completa do Instagram em perfil + KPIs + posts + stories + destaques + sinais para mobile."""
     info = analysis.get("info") or {}
     summary = analysis.get("summary") or {}
+    extra = analysis.get("extra") or {}
     raw_posts = analysis.get("top_posts") or analysis.get("posts") or []
 
     top_posts: list[dict[str, Any]] = []
-    for p in raw_posts[:5]:
+    for p in raw_posts[:12]:
         if not isinstance(p, dict):
             continue
+        shortcode = str(p.get("shortcode") or "")
         caption = str(p.get("legenda") or p.get("caption") or "").strip().replace("\n", " ")
+        post_url = str(p.get("url") or (f"https://www.instagram.com/p/{shortcode}/" if shortcode else ""))
         top_posts.append({
-            "shortcode": str(p.get("shortcode") or ""),
-            "caption": caption[:140],
+            "shortcode": shortcode,
+            "url": post_url,
+            "caption": caption[:180],
             "likes": int(p.get("curtidas") if p.get("curtidas") is not None else (p.get("likes") or 0)),
             "comments": int(p.get("comentarios") if p.get("comentarios") is not None else (p.get("comments") or 0)),
             "media_type": str(p.get("tipo") or p.get("media_type") or "post"),
+            "is_video": bool(p.get("is_video") or str(p.get("tipo") or "").lower() in ("video", "graphvideo")),
             "timestamp": p.get("data") or p.get("timestamp"),
+            "location": str(p.get("local") or p.get("location") or "").strip() or None,
         })
+
+    stories: list[dict[str, Any]] = []
+    for s in (extra.get("stories") or [])[:12]:
+        if not isinstance(s, dict):
+            continue
+        stories.append({
+            "url": str(s.get("url") or s.get("media_url") or ""),
+            "video_url": str(s.get("video_url") or "").strip() or None,
+            "is_video": bool(s.get("is_video")),
+            "timestamp": s.get("data") or s.get("timestamp"),
+            "caption": str(s.get("legenda") or s.get("caption") or "").strip()[:120] or None,
+            "link_sticker": str(s.get("link_sticker") or "").strip() or None,
+        })
+
+    highlights: list[dict[str, Any]] = []
+    for h in (extra.get("highlights") or [])[:10]:
+        if not isinstance(h, dict):
+            continue
+        h_items = h.get("items") or h.get("stories") or []
+        highlights.append({
+            "title": str(h.get("title") or h.get("nome") or "Destaque").strip(),
+            "url": str(h.get("url") or "").strip(),
+            "items_count": int(h.get("items_count") if h.get("items_count") is not None else len(h_items)),
+        })
+
+    tagged_posts: list[dict[str, Any]] = []
+    for t in (extra.get("tagged") or [])[:8]:
+        if not isinstance(t, dict):
+            continue
+        t_code = str(t.get("shortcode") or "")
+        tagged_posts.append({
+            "shortcode": t_code,
+            "url": str(t.get("url") or (f"https://www.instagram.com/p/{t_code}/" if t_code else "")),
+            "caption": str(t.get("legenda") or t.get("caption") or "").strip().replace("\n", " ")[:120],
+            "likes": int(t.get("curtidas") if t.get("curtidas") is not None else (t.get("likes") or 0)),
+            "comments": int(t.get("comentarios") if t.get("comentarios") is not None else (t.get("comments") or 0)),
+            "media_type": str(t.get("tipo") or t.get("media_type") or "tagged"),
+            "is_video": bool(t.get("is_video")),
+            "timestamp": t.get("data") or t.get("timestamp"),
+            "location": str(t.get("local") or "").strip() or None,
+        })
+
+    hashtags_raw = ((analysis.get("hashtags") or {}).get("top") or [])[:10]
+    top_hashtags = [str(x.get("item") if isinstance(x, dict) else x) for x in hashtags_raw if x]
+    mentions_raw = (analysis.get("mentions") or [])[:8]
+    top_mentions = [str(x.get("item") if isinstance(x, dict) else x) for x in mentions_raw if x]
+    locations_raw = (analysis.get("locations") or [])[:6]
+    top_locations = [str(x.get("item") if isinstance(x, dict) else x) for x in locations_raw if x]
+    comments_obj = analysis.get("comments") or {}
+    sentiment = comments_obj.get("sentiment") or {}
 
     ai_rep = analysis.get("ai_report") or {}
     ai_summary = str(ai_rep.get("executive_summary") or "").strip() if isinstance(ai_rep, dict) else ""
@@ -214,14 +273,36 @@ def _project_instagram_summary(analysis: dict[str, Any]) -> dict[str, Any]:
         "id": analysis.get("id") or analysis.get("db_id") or "",
         "username": str(info.get("username") or "").lstrip("@"),
         "full_name": str(info.get("nome_completo") or info.get("full_name") or ""),
-        "biography": str(info.get("biografia") or info.get("biography") or "")[:240],
+        "biography": str(info.get("biografia") or info.get("bio") or info.get("biography") or "")[:320],
+        "is_verified": bool(info.get("verificado") or info.get("is_verified")),
+        "is_private": bool(info.get("privado") or info.get("is_private")),
+        "is_business": bool(info.get("conta_business") or info.get("is_business")),
+        "category": str(info.get("categoria_business") or info.get("category") or "").strip() or None,
+        "external_url": str(info.get("link_externo") or info.get("external_url") or "").strip() or None,
+        "profile_pic_url": str(info.get("foto_perfil") or info.get("profile_pic_url") or "").strip() or None,
         "followers": int(info.get("seguidores") or info.get("followers") or 0),
         "following": int(info.get("seguindo") or info.get("following") or 0),
         "posts_count": int(info.get("posts") or info.get("posts_count") or len(analysis.get("posts") or [])),
         "engagement_rate": float(summary.get("taxa_engajamento") or 0.0),
         "avg_likes": float(summary.get("media_curtidas") or 0.0),
         "avg_comments": float(summary.get("media_comentarios") or 0.0),
+        "posts_per_week": summary.get("posts_por_semana"),
+        "best_day": summary.get("melhor_dia"),
+        "best_hour": summary.get("melhor_hora"),
+        "total_interactions": int(summary.get("total_interacoes") or 0),
         "top_posts": top_posts,
+        "stories": stories,
+        "highlights": highlights,
+        "tagged_posts": tagged_posts,
+        "top_hashtags": top_hashtags,
+        "top_mentions": top_mentions,
+        "top_locations": top_locations,
+        "comments_sentiment": {
+            "total": int(comments_obj.get("total") or 0),
+            "positivo": int(sentiment.get("positivo") or 0),
+            "neutro": int(sentiment.get("neutro") or 0),
+            "negativo": int(sentiment.get("negativo") or 0),
+        },
         "ai_summary": ai_summary or None,
         "created_at": analysis.get("db_saved_at") or analysis.get("created_at"),
     }
@@ -417,6 +498,9 @@ async def mobile_instagram_scan(req: MobileInstagramScanRequest) -> dict[str, An
         username=clean_user,
         max_posts=req.max_posts,
         with_comments=req.with_comments,
+        with_stories=req.with_stories,
+        with_highlights=req.with_highlights,
+        with_tagged=req.with_tagged,
     )
     job_resp = await app_main.analyze_async(analyze_req)
     return {

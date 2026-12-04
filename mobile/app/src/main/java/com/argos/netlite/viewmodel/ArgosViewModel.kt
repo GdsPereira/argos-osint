@@ -269,6 +269,18 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
     private val _instagramUsername = MutableStateFlow("")
     val instagramUsername: StateFlow<String> = _instagramUsername.asStateFlow()
 
+    private val _igWithStories = MutableStateFlow(true)
+    val igWithStories: StateFlow<Boolean> = _igWithStories.asStateFlow()
+
+    private val _igWithHighlights = MutableStateFlow(true)
+    val igWithHighlights: StateFlow<Boolean> = _igWithHighlights.asStateFlow()
+
+    private val _igWithTagged = MutableStateFlow(true)
+    val igWithTagged: StateFlow<Boolean> = _igWithTagged.asStateFlow()
+
+    private val _igWithComments = MutableStateFlow(false)
+    val igWithComments: StateFlow<Boolean> = _igWithComments.asStateFlow()
+
     private val _instagramScan = MutableStateFlow(InstagramScanState())
     val instagramScan: StateFlow<InstagramScanState> = _instagramScan.asStateFlow()
 
@@ -906,7 +918,12 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
         _instagramUsername.value = username
     }
 
-    fun startInstagramScan(maxPosts: Int = 12) {
+    fun toggleIgStories() { _igWithStories.value = !_igWithStories.value }
+    fun toggleIgHighlights() { _igWithHighlights.value = !_igWithHighlights.value }
+    fun toggleIgTagged() { _igWithTagged.value = !_igWithTagged.value }
+    fun toggleIgComments() { _igWithComments.value = !_igWithComments.value }
+
+    fun startInstagramScan(maxPosts: Int = 15) {
         val target = _instagramUsername.value.trim()
         viewModelScope.launch {
             _instagramChatMessages.value = emptyList()
@@ -914,6 +931,10 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
                 settings = _settings.value,
                 username = target,
                 maxPosts = maxPosts,
+                withStories = _igWithStories.value,
+                withHighlights = _igWithHighlights.value,
+                withTagged = _igWithTagged.value,
+                withComments = _igWithComments.value,
                 onStatusUpdate = { progress -> _instagramScan.value = progress }
             )
             _instagramScan.value = finalState

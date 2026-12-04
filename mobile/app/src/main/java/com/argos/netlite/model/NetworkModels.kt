@@ -401,13 +401,31 @@ data class MobileCaseDetail(
     val updatedAt: String? = null
 )
 
+data class InstagramStoryItem(
+    val url: String = "",
+    val videoUrl: String? = null,
+    val isVideo: Boolean = false,
+    val timestamp: String? = null,
+    val caption: String? = null,
+    val linkSticker: String? = null
+)
+
+data class InstagramHighlightItem(
+    val title: String = "Destaque",
+    val url: String = "",
+    val itemsCount: Int = 0
+)
+
 data class InstagramTopPost(
     val shortcode: String = "",
+    val url: String = "",
     val caption: String = "",
     val likes: Int = 0,
     val comments: Int = 0,
     val mediaType: String = "post",
-    val timestamp: String? = null
+    val isVideo: Boolean = false,
+    val timestamp: String? = null,
+    val location: String? = null
 )
 
 data class InstagramReportSummary(
@@ -415,13 +433,33 @@ data class InstagramReportSummary(
     val username: String = "",
     val fullName: String = "",
     val biography: String = "",
+    val isVerified: Boolean = false,
+    val isPrivate: Boolean = false,
+    val isBusiness: Boolean = false,
+    val category: String? = null,
+    val externalUrl: String? = null,
+    val profilePicUrl: String? = null,
     val followers: Int = 0,
     val following: Int = 0,
     val postsCount: Int = 0,
     val engagementRate: Double = 0.0,
     val avgLikes: Double = 0.0,
     val avgComments: Double = 0.0,
+    val postsPerWeek: Double? = null,
+    val bestDay: String? = null,
+    val bestHour: Int? = null,
+    val totalInteractions: Int = 0,
     val topPosts: List<InstagramTopPost> = emptyList(),
+    val stories: List<InstagramStoryItem> = emptyList(),
+    val highlights: List<InstagramHighlightItem> = emptyList(),
+    val taggedPosts: List<InstagramTopPost> = emptyList(),
+    val topHashtags: List<String> = emptyList(),
+    val topMentions: List<String> = emptyList(),
+    val topLocations: List<String> = emptyList(),
+    val commentsTotal: Int = 0,
+    val commentsPositive: Int = 0,
+    val commentsNeutral: Int = 0,
+    val commentsNegative: Int = 0,
     val aiSummary: String? = null,
     val createdAt: String? = null
 )

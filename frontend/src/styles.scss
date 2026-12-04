@@ -90,6 +90,10 @@
   padding: 0;
 }
 
+html {
+  scroll-behavior: smooth;
+}
+
 html, body {
   height: 100%;
   font-family: var(--font-sans);
@@ -129,6 +133,10 @@ html, body {
 }
 
 /* Typography Base */
+h1, h2, h3 {
+  text-wrap: balance;
+}
+
 h1, h2, h3, h4, h5, h6 {
   color: var(--text-primary);
   font-weight: 700;
@@ -639,6 +647,11 @@ input[type="range"]::-webkit-slider-thumb:hover {
   color: var(--text-muted);
   margin-top: 0.38rem;
   line-height: 1.38;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Grid Layouts */
@@ -789,4 +802,30 @@ input[type="range"]::-webkit-slider-thumb:hover {
 
 .tab-viewport {
   animation: fadeIn 200ms ease;
+}
+
+/* Skeleton Loader (Precision Dark) */
+@keyframes argosShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.argos-skeleton {
+  background: linear-gradient(90deg, rgba(30, 41, 59, 0.55) 25%, rgba(56, 189, 248, 0.12) 50%, rgba(30, 41, 59, 0.55) 75%);
+  background-size: 200% 100%;
+  animation: argosShimmer 1.6s infinite linear;
+  border-radius: var(--radius-sm);
+}
+
+/* Accessibility: Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

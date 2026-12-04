@@ -189,12 +189,25 @@ def test_mobile_export_case_md_and_html(client):
 
 
 def test_mobile_instagram_scan_polling_reports_and_ai_chat(client):
-    with patch("main.analyze_async", new_callable=AsyncMock, return_value={"job_id": "job_ig_1", "status": "pending"}):
-        res = client.post("/api/mobile/instagram/scan", json={"username": "@target_ig", "max_posts": 10})
+    with patch("main.analyze_async", new_callable=AsyncMock, return_value={"job_id": "job_ig_1", "status": "pending"}) as mock_async:
+        res = client.post(
+            "/api/mobile/instagram/scan",
+            json={
+                "username": "@target_ig",
+                "max_posts": 15,
+                "with_stories": True,
+                "with_highlights": True,
+                "with_tagged": True,
+            },
+        )
         assert res.status_code == 202
         data = res.json()
         assert data["job_id"] == "job_ig_1"
         assert data["username"] == "target_ig"
+        called_req = mock_async.call_args[0][0]
+        assert called_req.with_stories is True
+        assert called_req.with_highlights is True
+        assert called_req.with_tagged is True
 
     fake_analysis = {
         "id": "anl_999",
@@ -202,6 +215,10 @@ def test_mobile_instagram_scan_polling_reports_and_ai_chat(client):
             "username": "target_ig",
             "nome_completo": "Target IG",
             "biografia": "Bio teste",
+            "verificado": True,
+            "conta_business": True,
+            "categoria_business": "Technology",
+            "link_externo": "https://target.example.com",
             "seguidores": 10000,
             "seguindo": 250,
             "posts": 120,
@@ -210,18 +227,36 @@ def test_mobile_instagram_scan_polling_reports_and_ai_chat(client):
             "taxa_engajamento": 4.25,
             "media_curtidas": 400.0,
             "media_comentarios": 25.0,
+            "posts_por_semana": 3.5,
+            "melhor_dia": "Qua",
+            "melhor_hora": 18,
         },
         "top_posts": [
             {
                 "shortcode": f"SC{i}",
-                "legenda": "X" * 200,
+                "legenda": "X" * 220,
                 "curtidas": 500 - i,
                 "comentarios": 20,
                 "tipo": "GraphVideo",
                 "data": "2026-01-01T10:00:00Z",
+                "local": "São Paulo",
             }
-            for i in range(8)
+            for i in range(14)
         ],
+        "hashtags": {"top": [{"item": "osint", "usos": 5}]},
+        "mentions": [{"item": "parceiro", "usos": 2}],
+        "locations": [{"item": "São Paulo", "usos": 4}],
+        "extra": {
+            "stories": [
+                {"url": "https://cdn.example/s1.mp4", "video_url": "https://cdn.example/s1.mp4", "is_video": True, "link_sticker": "https://promo.example"}
+            ],
+            "highlights": [
+                {"title": "Eventos", "url": "https://instagram.com/stories/highlights/1", "items": [{"id": 1}, {"id": 2}]}
+            ],
+            "tagged": [
+                {"shortcode": "TG1", "legenda": "Marcado em evento", "curtidas": 99, "comentarios": 4}
+            ],
+        },
     }
     completed_job = SimpleNamespace(
         id="job_ig_1",
@@ -236,8 +271,17 @@ def test_mobile_instagram_scan_polling_reports_and_ai_chat(client):
         jdata = res_job.json()
         assert jdata["status"] == "completed"
         assert jdata["report_id"] == "anl_999"
-        assert len(jdata["summary"]["top_posts"]) == 5
-        assert len(jdata["summary"]["top_posts"][0]["caption"]) <= 140
+        sum_obj = jdata["summary"]
+        assert sum_obj["is_verified"] is True
+        assert sum_obj["external_url"] == "https://target.example.com"
+        assert len(sum_obj["top_posts"]) == 12
+        assert sum_obj["top_posts"][0]["url"].endswith("/SC0/")
+        assert len(sum_obj["top_posts"][0]["caption"]) <= 180
+        assert len(sum_obj["stories"]) == 1
+        assert len(sum_obj["highlights"]) == 1
+        assert sum_obj["highlights"][0]["items_count"] == 2
+        assert len(sum_obj["tagged_posts"]) == 1
+        assert "osint" in sum_obj["top_hashtags"]
 
     with patch("repository.list_analyses", new_callable=AsyncMock, return_value=[
         {"id": "anl_999", "username": "target_ig", "full_name": "Target IG", "followers": 10000, "engagement_rate": 4.25, "posts_count": 120}

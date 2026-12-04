@@ -60,7 +60,14 @@ interface CommandAction {
       <!-- PERSISTENT ENTERPRISE NAVIGATION RAIL -->
       <aside class="nav-rail" [class.collapsed]="railCollapsed" aria-label="Navegação Principal Argos OSINT">
         <div class="rail-brand">
-          <div class="brand-mark" (click)="switchMode('osint')" title="Argos OSINT Suite">
+          <div
+            class="brand-mark"
+            role="button"
+            tabindex="0"
+            aria-label="Ir para workspace principal Argos OSINT"
+            (click)="switchMode('osint')"
+            (keydown.enter)="switchMode('osint')"
+            title="Argos OSINT Suite">
             <svg viewBox="0 0 32 32" width="22" height="22" fill="none" aria-hidden="true">
               <path d="M16 3L27 7.5V15.5C27 22.4 22.2 27.6 16 29.5C9.8 27.6 5 22.4 5 15.5V7.5L16 3Z" stroke="currentColor" stroke-width="2" fill="rgba(56,189,248,0.14)"/>
               <circle cx="16" cy="15.5" r="4" stroke="#38bdf8" stroke-width="2"/>
@@ -70,7 +77,7 @@ interface CommandAction {
           <div class="brand-copy" *ngIf="!railCollapsed">
             <div class="brand-name-row">
               <span class="brand-wordmark">ARGOS</span>
-              <span class="brand-ver">v2.0</span>
+              <span class="brand-ver">v2.1</span>
             </div>
             <span class="brand-sub">Threat Intel &amp; OSINT</span>
           </div>
@@ -91,6 +98,7 @@ interface CommandAction {
             type="button"
             class="rail-item"
             [class.active]="mainAppMode === 'osint'"
+            [attr.aria-current]="mainAppMode === 'osint' ? 'page' : null"
             (click)="switchMode('osint')"
             title="Omni-Hunter, Forense de Arquivos & Grafo Maltego">
             <span class="rail-item-icon"><app-icon name="shield" [size]="17"></app-icon></span>
@@ -105,6 +113,7 @@ interface CommandAction {
             type="button"
             class="rail-item"
             [class.active]="mainAppMode === 'multi'"
+            [attr.aria-current]="mainAppMode === 'multi' ? 'page' : null"
             (click)="switchMode('multi')"
             title="Social Listening Transmídia 360°">
             <span class="rail-item-icon"><app-icon name="radio" [size]="17"></app-icon></span>
@@ -118,6 +127,7 @@ interface CommandAction {
             type="button"
             class="rail-item"
             [class.active]="mainAppMode === 'instagram'"
+            [attr.aria-current]="mainAppMode === 'instagram' ? 'page' : null"
             (click)="switchMode('instagram')"
             title="Instagram Deep Recon & Analytics">
             <span class="rail-item-icon"><app-icon name="instagram" [size]="17"></app-icon></span>

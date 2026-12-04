@@ -98,7 +98,11 @@ import com.argos.netlite.model.DiscoveredHost
 import com.argos.netlite.model.RiskLevel
 import com.argos.netlite.model.WifiNetworkInfo
 import com.argos.netlite.network.PortScannerEngine
+import com.argos.netlite.ui.components.ArgosBentoMetric
 import com.argos.netlite.ui.components.ArgosEyeLogo
+import com.argos.netlite.ui.components.ArgosGlassCard
+import com.argos.netlite.ui.components.ArgosGradientButton
+import com.argos.netlite.ui.theme.ArgosBrushes
 import com.argos.netlite.ui.theme.ArgosColors
 import com.argos.netlite.ui.theme.MonoFont
 import com.argos.netlite.viewmodel.ArgosViewModel
@@ -155,8 +159,7 @@ fun NetworkScreen(
 
     LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .background(ArgosColors.BgCanvas),
+            .fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -175,52 +178,25 @@ fun NetworkScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = { viewModel.toggleLanScan() },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (scan.isScanning) ArgosColors.AccentRose else ArgosColors.AccentCyan,
-                        contentColor = if (scan.isScanning) Color.White else Color(0xFF04101B)
-                    )
-                ) {
-                    Icon(
-                        imageVector = if (scan.isScanning) Icons.Rounded.Stop else Icons.Rounded.Radar,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
+                Box(modifier = Modifier.weight(1f)) {
+                    ArgosGradientButton(
                         text = if (scan.isScanning) "Parar Varredura" else "Escanear Rede",
-                        fontWeight = FontWeight.Bold
+                        onClick = { viewModel.toggleLanScan() },
+                        icon = if (scan.isScanning) Icons.Rounded.Stop else Icons.Rounded.Radar,
+                        brush = if (scan.isScanning) {
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                listOf(ArgosColors.AccentRose, Color(0xFFBE123C))
+                            )
+                        } else ArgosBrushes.BrandAccent
                     )
                 }
 
                 if (scan.hosts.isNotEmpty()) {
-                    Surface(
-                        color = ArgosColors.BgCard,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, ArgosColors.BorderSubtle)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "${scan.hosts.size}",
-                                color = ArgosColors.AccentCyan,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
-                            )
-                            Text(
-                                text = "hosts",
-                                color = ArgosColors.TextMuted,
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
+                    ArgosBentoMetric(
+                        label = "Hosts",
+                        value = "${scan.hosts.size}",
+                        accent = ArgosColors.AccentCyan
+                    )
                 }
             }
         }
@@ -526,13 +502,10 @@ private fun WifiSummaryCard(
     onRequestPermission: () -> Unit,
     onAuditPublicIp: (String) -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
-        border = BorderStroke(1.dp, ArgosColors.BorderSubtle),
-        shape = RoundedCornerShape(14.dp)
+    ArgosGlassCard(
+        accentBrush = ArgosBrushes.BrandAccent
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

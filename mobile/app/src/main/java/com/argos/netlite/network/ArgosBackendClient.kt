@@ -5,8 +5,10 @@ import com.argos.netlite.model.ArgosBackendStatus
 import com.argos.netlite.model.ConsolidatedAiReport
 import com.argos.netlite.model.DiscoveredHost
 import com.argos.netlite.model.ForensicsArtifactState
+import com.argos.netlite.model.InstagramHighlightItem
 import com.argos.netlite.model.InstagramReportSummary
 import com.argos.netlite.model.InstagramScanState
+import com.argos.netlite.model.InstagramStoryItem
 import com.argos.netlite.model.InstagramTopPost
 import com.argos.netlite.model.MobileCaseDetail
 import com.argos.netlite.model.MobileCaseItem
@@ -600,37 +602,98 @@ object ArgosBackendClient {
         )
     }
 
+    private fun parsePostArray(arr: JSONArray?): List<InstagramTopPost> = buildList {
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                add(
+                    InstagramTopPost(
+                        shortcode = p.optString("shortcode"),
+                        url = p.optString("url"),
+                        caption = p.optString("caption"),
+                        likes = p.optInt("likes", 0),
+                        comments = p.optInt("comments", 0),
+                        mediaType = p.optString("media_type", "post"),
+                        isVideo = p.optBoolean("is_video", false),
+                        timestamp = p.optString("timestamp").ifBlank { null },
+                        location = p.optString("location").ifBlank { null }
+                    )
+                )
+            }
+        }
+    }
+
     private fun parseInstagramSummary(obj: JSONObject): InstagramReportSummary {
-        val postsArr = obj.optJSONArray("top_posts")
-        val topPosts = buildList {
-            if (postsArr != null) {
-                for (i in 0 until postsArr.length()) {
-                    val p = postsArr.optJSONObject(i) ?: continue
+        val topPosts = parsePostArray(obj.optJSONArray("top_posts"))
+        val taggedPosts = parsePostArray(obj.optJSONArray("tagged_posts"))
+        val storiesArr = obj.optJSONArray("stories")
+        val stories = buildList {
+            if (storiesArr != null) {
+                for (i in 0 until storiesArr.length()) {
+                    val s = storiesArr.optJSONObject(i) ?: continue
                     add(
-                        InstagramTopPost(
-                            shortcode = p.optString("shortcode"),
-                            caption = p.optString("caption"),
-                            likes = p.optInt("likes", 0),
-                            comments = p.optInt("comments", 0),
-                            mediaType = p.optString("media_type", "post"),
-                            timestamp = p.optString("timestamp").ifBlank { null }
+                        InstagramStoryItem(
+                            url = s.optString("url"),
+                            videoUrl = s.optString("video_url").ifBlank { null },
+                            isVideo = s.optBoolean("is_video", false),
+                            timestamp = s.optString("timestamp").ifBlank { null },
+                            caption = s.optString("caption").ifBlank { null },
+                            linkSticker = s.optString("link_sticker").ifBlank { null }
                         )
                     )
                 }
             }
         }
+        val hlArr = obj.optJSONArray("highlights")
+        val highlights = buildList {
+            if (hlArr != null) {
+                for (i in 0 until hlArr.length()) {
+                    val h = hlArr.optJSONObject(i) ?: continue
+                    add(
+                        InstagramHighlightItem(
+                            title = h.optString("title", "Destaque"),
+                            url = h.optString("url"),
+                            itemsCount = h.optInt("items_count", 0)
+                        )
+                    )
+                }
+            }
+        }
+        val sent = obj.optJSONObject("comments_sentiment") ?: JSONObject()
+        val bestHour = if (obj.has("best_hour") && !obj.isNull("best_hour")) obj.optInt("best_hour") else null
+        val postsPerWeek = if (obj.has("posts_per_week") && !obj.isNull("posts_per_week")) obj.optDouble("posts_per_week") else null
         return InstagramReportSummary(
             id = obj.optString("id"),
             username = obj.optString("username"),
             fullName = obj.optString("full_name"),
             biography = obj.optString("biography"),
+            isVerified = obj.optBoolean("is_verified", false),
+            isPrivate = obj.optBoolean("is_private", false),
+            isBusiness = obj.optBoolean("is_business", false),
+            category = obj.optString("category").ifBlank { null },
+            externalUrl = obj.optString("external_url").ifBlank { null },
+            profilePicUrl = obj.optString("profile_pic_url").ifBlank { null },
             followers = obj.optInt("followers", 0),
             following = obj.optInt("following", 0),
             postsCount = obj.optInt("posts_count", 0),
             engagementRate = obj.optDouble("engagement_rate", 0.0),
             avgLikes = obj.optDouble("avg_likes", 0.0),
             avgComments = obj.optDouble("avg_comments", 0.0),
+            postsPerWeek = postsPerWeek,
+            bestDay = obj.optString("best_day").ifBlank { null },
+            bestHour = bestHour,
+            totalInteractions = obj.optInt("total_interactions", 0),
             topPosts = topPosts,
+            stories = stories,
+            highlights = highlights,
+            taggedPosts = taggedPosts,
+            topHashtags = jsonStringList(obj.optJSONArray("top_hashtags")),
+            topMentions = jsonStringList(obj.optJSONArray("top_mentions")),
+            topLocations = jsonStringList(obj.optJSONArray("top_locations")),
+            commentsTotal = sent.optInt("total", 0),
+            commentsPositive = sent.optInt("positivo", 0),
+            commentsNeutral = sent.optInt("neutro", 0),
+            commentsNegative = sent.optInt("negativo", 0),
             aiSummary = obj.optString("ai_summary").ifBlank { null },
             createdAt = obj.optString("created_at").ifBlank { null }
         )
@@ -753,7 +816,11 @@ object ArgosBackendClient {
     suspend fun runInstagramScanWithPolling(
         settings: ScanSettings,
         username: String,
-        maxPosts: Int = 12,
+        maxPosts: Int = 15,
+        withStories: Boolean = true,
+        withHighlights: Boolean = true,
+        withTagged: Boolean = true,
+        withComments: Boolean = false,
         onStatusUpdate: (InstagramScanState) -> Unit
     ): InstagramScanState = withContext(Dispatchers.IO) {
         val cleanUser = username.trim().removePrefix("@")
@@ -774,6 +841,10 @@ object ArgosBackendClient {
                 put("username", cleanUser)
                 put("max_posts", maxPosts)
                 put("mode", "auto")
+                put("with_stories", withStories)
+                put("with_highlights", withHighlights)
+                put("with_tagged", withTagged)
+                put("with_comments", withComments)
             }.toString()
 
             val startResp = JSONObject(

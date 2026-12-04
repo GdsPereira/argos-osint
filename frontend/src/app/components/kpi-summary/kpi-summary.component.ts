@@ -8,7 +8,7 @@ import { IconComponent } from '../ui/icon/icon.component';
   standalone: true,
   imports: [CommonModule, IconComponent],
   template: `
-    <div class="kpi-grid" *ngIf="summary">
+    <div class="kpi-grid" *ngIf="summary" role="region" aria-label="Indicadores principais do perfil">
       <!-- Engajamento Rate -->
       <div class="kpi-card highlight-card">
         <div class="kpi-label">
@@ -118,6 +118,14 @@ import { IconComponent } from '../ui/icon/icon.component';
       display: flex;
       align-items: center;
       gap: 0.4rem;
+    }
+
+    .kpi-card {
+      transition: transform var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+    }
+
+    .kpi-value, .kpi-subtext {
+      font-variant-numeric: tabular-nums;
     }
 
     .highlight-card {
