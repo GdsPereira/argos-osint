@@ -204,14 +204,18 @@ def _project_instagram_summary(analysis: dict[str, Any]) -> dict[str, Any]:
         shortcode = str(p.get("shortcode") or "")
         caption = str(p.get("legenda") or p.get("caption") or "").strip().replace("\n", " ")
         post_url = str(p.get("url") or (f"https://www.instagram.com/p/{shortcode}/" if shortcode else ""))
+        img_url = str(p.get("image_url") or p.get("display_url") or p.get("thumbnail_url") or "").strip() or None
+        vid_url = str(p.get("video_url") or "").strip() or None
         top_posts.append({
             "shortcode": shortcode,
             "url": post_url,
+            "image_url": img_url,
+            "video_url": vid_url,
             "caption": caption[:180],
             "likes": int(p.get("curtidas") if p.get("curtidas") is not None else (p.get("likes") or 0)),
             "comments": int(p.get("comentarios") if p.get("comentarios") is not None else (p.get("comments") or 0)),
             "media_type": str(p.get("tipo") or p.get("media_type") or "post"),
-            "is_video": bool(p.get("is_video") or str(p.get("tipo") or "").lower() in ("video", "graphvideo")),
+            "is_video": bool(p.get("is_video") or vid_url or str(p.get("tipo") or "").lower() in ("video", "graphvideo")),
             "timestamp": p.get("data") or p.get("timestamp"),
             "location": str(p.get("local") or p.get("location") or "").strip() or None,
         })
@@ -220,10 +224,13 @@ def _project_instagram_summary(analysis: dict[str, Any]) -> dict[str, Any]:
     for s in (extra.get("stories") or [])[:12]:
         if not isinstance(s, dict):
             continue
+        st_vid = str(s.get("video_url") or "").strip() or None
+        st_img = str(s.get("image_url") or s.get("thumbnail_url") or s.get("display_url") or s.get("url") or s.get("media_url") or "").strip() or None
         stories.append({
             "url": str(s.get("url") or s.get("media_url") or ""),
-            "video_url": str(s.get("video_url") or "").strip() or None,
-            "is_video": bool(s.get("is_video")),
+            "image_url": st_img,
+            "video_url": st_vid,
+            "is_video": bool(s.get("is_video") or st_vid),
             "timestamp": s.get("data") or s.get("timestamp"),
             "caption": str(s.get("legenda") or s.get("caption") or "").strip()[:120] or None,
             "link_sticker": str(s.get("link_sticker") or "").strip() or None,
@@ -234,10 +241,28 @@ def _project_instagram_summary(analysis: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(h, dict):
             continue
         h_items = h.get("items") or h.get("stories") or []
+        projected_items: list[dict[str, Any]] = []
+        if isinstance(h_items, list):
+            for hi in h_items[:8]:
+                if not isinstance(hi, dict):
+                    continue
+                hi_vid = str(hi.get("video_url") or "").strip() or None
+                hi_img = str(hi.get("thumbnail_url") or hi.get("image_url") or hi.get("media_url") or "").strip() or None
+                projected_items.append({
+                    "url": str(hi.get("media_url") or hi.get("url") or ""),
+                    "image_url": hi_img,
+                    "video_url": hi_vid,
+                    "is_video": bool(hi.get("is_video") or hi_vid),
+                    "timestamp": hi.get("timestamp") or hi.get("data"),
+                    "caption": str(hi.get("caption") or "").strip()[:120] or None,
+                    "link_sticker": str(hi.get("link_sticker") or "").strip() or None,
+                })
         highlights.append({
             "title": str(h.get("title") or h.get("nome") or "Destaque").strip(),
             "url": str(h.get("url") or "").strip(),
+            "cover_url": str(h.get("cover") or h.get("coverImageUrl") or h.get("cover_url") or "").strip() or None,
             "items_count": int(h.get("items_count") if h.get("items_count") is not None else len(h_items)),
+            "items": projected_items,
         })
 
     tagged_posts: list[dict[str, Any]] = []
@@ -245,14 +270,18 @@ def _project_instagram_summary(analysis: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(t, dict):
             continue
         t_code = str(t.get("shortcode") or "")
+        t_vid = str(t.get("video_url") or "").strip() or None
+        t_img = str(t.get("image_url") or t.get("display_url") or t.get("thumbnail_url") or "").strip() or None
         tagged_posts.append({
             "shortcode": t_code,
             "url": str(t.get("url") or (f"https://www.instagram.com/p/{t_code}/" if t_code else "")),
+            "image_url": t_img,
+            "video_url": t_vid,
             "caption": str(t.get("legenda") or t.get("caption") or "").strip().replace("\n", " ")[:120],
             "likes": int(t.get("curtidas") if t.get("curtidas") is not None else (t.get("likes") or 0)),
             "comments": int(t.get("comentarios") if t.get("comentarios") is not None else (t.get("comments") or 0)),
             "media_type": str(t.get("tipo") or t.get("media_type") or "tagged"),
-            "is_video": bool(t.get("is_video")),
+            "is_video": bool(t.get("is_video") or t_vid),
             "timestamp": t.get("data") or t.get("timestamp"),
             "location": str(t.get("local") or "").strip() or None,
         })

@@ -403,6 +403,7 @@ data class MobileCaseDetail(
 
 data class InstagramStoryItem(
     val url: String = "",
+    val imageUrl: String? = null,
     val videoUrl: String? = null,
     val isVideo: Boolean = false,
     val timestamp: String? = null,
@@ -413,12 +414,16 @@ data class InstagramStoryItem(
 data class InstagramHighlightItem(
     val title: String = "Destaque",
     val url: String = "",
-    val itemsCount: Int = 0
+    val coverUrl: String? = null,
+    val itemsCount: Int = 0,
+    val items: List<InstagramStoryItem> = emptyList()
 )
 
 data class InstagramTopPost(
     val shortcode: String = "",
     val url: String = "",
+    val imageUrl: String? = null,
+    val videoUrl: String? = null,
     val caption: String = "",
     val likes: Int = 0,
     val comments: Int = 0,

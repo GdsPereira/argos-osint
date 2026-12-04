@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -67,7 +70,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -76,9 +81,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.argos.netlite.model.ConsolidatedAiReport
 import com.argos.netlite.model.MobileCaseDetail
+import com.argos.netlite.ui.components.AnonMediaPayload
+import com.argos.netlite.ui.components.ArgosAnonymousMediaDialog
 import com.argos.netlite.ui.components.ArgosBentoMetric
 import com.argos.netlite.ui.components.ArgosGlassCard
 import com.argos.netlite.ui.components.ArgosGradientButton
+import com.argos.netlite.ui.components.ArgosProxiedImage
 import com.argos.netlite.ui.components.ArgosSegmentedControl
 import com.argos.netlite.ui.theme.ArgosBrushes
 import com.argos.netlite.ui.theme.ArgosColors
@@ -553,6 +561,7 @@ private enum class IgProfileTab(val label: String) {
 @Composable
 private fun InstagramPanel(viewModel: ArgosViewModel) {
     val context = LocalContext.current
+    val settings by viewModel.settings.collectAsState()
     val username by viewModel.instagramUsername.collectAsState()
     val scan by viewModel.instagramScan.collectAsState()
     val reports by viewModel.instagramReports.collectAsState()
@@ -566,14 +575,23 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
 
     var chatInput by remember { mutableStateOf("") }
     var igSubTab by remember { mutableStateOf(IgProfileTab.POSTS) }
+    var activeAnonMedia by remember { mutableStateOf<AnonMediaPayload?>(null) }
 
-    val openUrl: (String) -> Unit = { url ->
+    val openExternalBioUrl: (String) -> Unit = { url ->
         val clean = url.trim()
         if (clean.startsWith("http://") || clean.startsWith("https://")) {
             runCatching {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clean)))
             }
         }
+    }
+
+    activeAnonMedia?.let { media ->
+        ArgosAnonymousMediaDialog(
+            settings = settings,
+            media = media,
+            onDismiss = { activeAnonMedia = null }
+        )
     }
 
     LaunchedEffect(Unit) {
@@ -639,9 +657,25 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        ArgosProxiedImage(
+                            settings = settings,
+                            remoteUrl = summary.profilePicUrl,
+                            contentDescription = "Avatar @${summary.username}",
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !summary.profilePicUrl.isNullOrBlank()) {
+                                    activeAnonMedia = AnonMediaPayload(
+                                        title = "@${summary.username}",
+                                        subtitle = "Avatar do Perfil",
+                                        imageUrl = summary.profilePicUrl,
+                                        caption = summary.biography
+                                    )
+                                }
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -687,7 +721,7 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                             border = BorderStroke(1.dp, ArgosColors.AccentCyan.copy(alpha = 0.35f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { openUrl(ext) }
+                                .clickable { openExternalBioUrl(ext) }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -766,7 +800,21 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                         }
                     } else {
                         items(summary.topPosts) { post ->
-                            ArgosGlassCard {
+                            val hasMedia = !post.imageUrl.isNullOrBlank() || !post.videoUrl.isNullOrBlank()
+                            ArgosGlassCard(
+                                onClick = if (hasMedia) {
+                                    {
+                                        activeAnonMedia = AnonMediaPayload(
+                                            title = "@${summary.username} • ${post.mediaType}",
+                                            subtitle = post.timestamp?.take(16)?.replace("T", " "),
+                                            imageUrl = post.imageUrl,
+                                            videoUrl = post.videoUrl,
+                                            isVideo = post.isVideo,
+                                            caption = post.caption
+                                        )
+                                    }
+                                } else null
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -789,6 +837,19 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                                         }
                                     }
                                 }
+                                if (hasMedia) {
+                                    ArgosProxiedImage(
+                                        settings = settings,
+                                        remoteUrl = post.imageUrl ?: post.videoUrl,
+                                        contentDescription = post.caption.ifBlank { "Post de @${summary.username}" },
+                                        contentScale = ContentScale.Crop,
+                                        showVideoBadge = post.isVideo,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(190.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
+                                }
                                 post.location?.let { loc ->
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Rounded.LocationOn, contentDescription = null, tint = ArgosColors.AccentAmber, modifier = Modifier.size(13.dp))
@@ -798,15 +859,29 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                                 if (post.caption.isNotBlank()) {
                                     Text(post.caption, color = ArgosColors.TextPrimary, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                 }
-                                if (post.url.isNotBlank()) {
+                                if (hasMedia) {
                                     OutlinedButton(
-                                        onClick = { openUrl(post.url) },
-                                        border = BorderStroke(1.dp, ArgosColors.AccentCyan.copy(alpha = 0.45f)),
+                                        onClick = {
+                                            activeAnonMedia = AnonMediaPayload(
+                                                title = "@${summary.username} • ${post.mediaType}",
+                                                subtitle = post.timestamp?.take(16)?.replace("T", " "),
+                                                imageUrl = post.imageUrl,
+                                                videoUrl = post.videoUrl,
+                                                isVideo = post.isVideo,
+                                                caption = post.caption
+                                            )
+                                        },
+                                        border = BorderStroke(1.dp, ArgosColors.AccentEmerald.copy(alpha = 0.45f)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = ArgosColors.AccentCyan, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Rounded.Visibility, contentDescription = null, tint = ArgosColors.AccentEmerald, modifier = Modifier.size(15.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Abrir Post no Instagram", color = ArgosColors.AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = if (post.isVideo) "Reproduzir Anonimamente" else "Visualizar em Tela Cheia",
+                                            color = ArgosColors.AccentEmerald,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
                                     }
                                 }
                             }
@@ -827,7 +902,19 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                         }
                     } else {
                         items(summary.stories) { st ->
-                            ArgosGlassCard(borderColor = ArgosColors.IgPink.copy(alpha = 0.4f)) {
+                            val previewUrl = st.imageUrl ?: st.url.ifBlank { st.videoUrl }
+                            val payload = AnonMediaPayload(
+                                title = "@${summary.username} • Story",
+                                subtitle = st.timestamp?.take(16)?.replace("T", " "),
+                                imageUrl = previewUrl,
+                                videoUrl = st.videoUrl,
+                                isVideo = st.isVideo,
+                                caption = st.caption
+                            )
+                            ArgosGlassCard(
+                                borderColor = ArgosColors.IgPink.copy(alpha = 0.4f),
+                                onClick = { activeAnonMedia = payload }
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -838,6 +925,19 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                                         Text(it, color = ArgosColors.TextMuted, fontSize = 10.sp, fontFamily = MonoFont)
                                     }
                                 }
+                                if (!previewUrl.isNullOrBlank()) {
+                                    ArgosProxiedImage(
+                                        settings = settings,
+                                        remoteUrl = previewUrl,
+                                        contentDescription = "Story de @${summary.username}",
+                                        contentScale = ContentScale.Crop,
+                                        showVideoBadge = st.isVideo,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(220.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
+                                }
                                 st.caption?.let {
                                     Text(it, color = ArgosColors.TextPrimary, fontSize = 12.sp)
                                 }
@@ -846,21 +946,22 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                                         text = "Link Sticker: $link",
                                         color = ArgosColors.AccentAmber,
                                         fontSize = 11.sp,
-                                        fontFamily = MonoFont,
-                                        modifier = Modifier.clickable { openUrl(link) }
+                                        fontFamily = MonoFont
                                     )
                                 }
-                                val mediaTarget = st.videoUrl ?: st.url
-                                if (mediaTarget.isNotBlank()) {
-                                    OutlinedButton(
-                                        onClick = { openUrl(mediaTarget) },
-                                        border = BorderStroke(1.dp, ArgosColors.IgPink.copy(alpha = 0.5f)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = ArgosColors.IgPink, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Abrir Mídia do Story", color = ArgosColors.IgPink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    }
+                                OutlinedButton(
+                                    onClick = { activeAnonMedia = payload },
+                                    border = BorderStroke(1.dp, ArgosColors.IgPink.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Rounded.Visibility, contentDescription = null, tint = ArgosColors.IgPink, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (st.isVideo) "Assistir Story Anonimamente" else "Abrir Story Anonimamente",
+                                        color = ArgosColors.IgPink,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                         }
@@ -879,16 +980,46 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                             ArgosGlassCard {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    ArgosProxiedImage(
+                                        settings = settings,
+                                        remoteUrl = hl.coverUrl,
+                                        contentDescription = hl.title,
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(CircleShape)
+                                    )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(hl.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = ArgosColors.TextPrimary)
-                                        Text("${hl.itemsCount} itens", color = ArgosColors.TextMuted, fontSize = 11.sp, fontFamily = MonoFont)
+                                        Text("${hl.itemsCount} itens no destaque", color = ArgosColors.TextMuted, fontSize = 11.sp, fontFamily = MonoFont)
                                     }
-                                    if (hl.url.isNotBlank()) {
-                                        IconButton(onClick = { openUrl(hl.url) }) {
-                                            Icon(Icons.Rounded.OpenInNew, contentDescription = "Abrir destaque", tint = ArgosColors.AccentCyan)
+                                    IntelBadge("ANÔNIMO", ArgosColors.AccentEmerald)
+                                }
+                                if (hl.items.isNotEmpty()) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(hl.items) { hi ->
+                                            val hiPreview = hi.imageUrl ?: hi.url.ifBlank { hi.videoUrl }
+                                            ArgosProxiedImage(
+                                                settings = settings,
+                                                remoteUrl = hiPreview,
+                                                contentDescription = hl.title,
+                                                showVideoBadge = hi.isVideo,
+                                                modifier = Modifier
+                                                    .size(width = 86.dp, height = 132.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        activeAnonMedia = AnonMediaPayload(
+                                                            title = "${hl.title} • @${summary.username}",
+                                                            subtitle = hi.timestamp?.take(16)?.replace("T", " "),
+                                                            imageUrl = hiPreview,
+                                                            videoUrl = hi.videoUrl,
+                                                            isVideo = hi.isVideo,
+                                                            caption = hi.caption
+                                                        )
+                                                    }
+                                            )
                                         }
                                     }
                                 }
@@ -899,24 +1030,52 @@ private fun InstagramPanel(viewModel: ArgosViewModel) {
                                 Text("Posts Marcados (${summary.taggedPosts.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ArgosColors.TextSecondary)
                             }
                             items(summary.taggedPosts) { tp ->
-                                ArgosGlassCard {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                val tpMedia = !tp.imageUrl.isNullOrBlank() || !tp.videoUrl.isNullOrBlank()
+                                ArgosGlassCard(
+                                    onClick = if (tpMedia) {
+                                        {
+                                            activeAnonMedia = AnonMediaPayload(
+                                                title = "Marcado • @${summary.username}",
+                                                subtitle = tp.timestamp?.take(16)?.replace("T", " "),
+                                                imageUrl = tp.imageUrl,
+                                                videoUrl = tp.videoUrl,
+                                                isVideo = tp.isVideo,
+                                                caption = tp.caption
+                                            )
+                                        }
+                                    } else null
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         IntelBadge("MARCADO", ArgosColors.AccentAmber)
-                                        Text("❤ ${formatCompactNumber(tp.likes)} • 💬 ${formatCompactNumber(tp.comments)}", color = ArgosColors.TextSecondary, fontSize = 11.sp, fontFamily = MonoFont)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Rounded.Favorite, contentDescription = "Curtidas", tint = ArgosColors.IgPink, modifier = Modifier.size(13.dp))
+                                                Text(formatCompactNumber(tp.likes), color = ArgosColors.TextSecondary, fontSize = 11.sp, style = TextStyle(fontFamily = MonoFont, fontFeatureSettings = "tnum"))
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = "Comentários", tint = ArgosColors.AccentCyan, modifier = Modifier.size(13.dp))
+                                                Text(formatCompactNumber(tp.comments), color = ArgosColors.TextSecondary, fontSize = 11.sp, style = TextStyle(fontFamily = MonoFont, fontFeatureSettings = "tnum"))
+                                            }
+                                        }
+                                    }
+                                    if (tpMedia) {
+                                        ArgosProxiedImage(
+                                            settings = settings,
+                                            remoteUrl = tp.imageUrl ?: tp.videoUrl,
+                                            contentDescription = tp.caption,
+                                            showVideoBadge = tp.isVideo,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(170.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
                                     }
                                     if (tp.caption.isNotBlank()) {
                                         Text(tp.caption, color = ArgosColors.TextPrimary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    if (tp.url.isNotBlank()) {
-                                        Text(
-                                            text = tp.url,
-                                            color = ArgosColors.AccentCyan,
-                                            fontSize = 11.sp,
-                                            fontFamily = MonoFont,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.clickable { openUrl(tp.url) }
-                                        )
                                     }
                                 }
                             }

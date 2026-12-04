@@ -170,13 +170,26 @@ def _parse_post(p: dict) -> dict:
     ]
 
     plays = p.get("videoPlayCount") or p.get("videoViewCount") or p.get("viewCount")
+    images_arr = p.get("images") or []
+    first_img = images_arr[0] if isinstance(images_arr, list) and images_arr and isinstance(images_arr[0], str) else None
+    image_url = (
+        p.get("displayUrl")
+        or p.get("display_url")
+        or p.get("thumbnailUrl")
+        or p.get("thumbnail_url")
+        or p.get("imageUrl")
+        or first_img
+    )
+    video_url = p.get("videoUrl") or p.get("video_url")
 
     return {
         "shortcode": code,
         "url": p.get("url") or f"https://www.instagram.com/p/{code}/",
+        "image_url": image_url,
+        "video_url": video_url,
         "data": p.get("timestamp") or p.get("takenAt") or p.get("date"),
         "tipo": TIPOS.get(typ, typ),
-        "is_video": typ == "Video" or bool(p.get("videoUrl") or p.get("video_url") or p.get("isVideo")),
+        "is_video": typ == "Video" or bool(video_url or p.get("isVideo")),
         "visualizacoes_video": p.get("videoViewCount") or plays,
         "plays_video": plays,
         "duracao_video": p.get("videoDuration") or p.get("video_duration"),

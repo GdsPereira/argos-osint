@@ -22,8 +22,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.util.Collections
 import java.util.UUID
 
 object ArgosBackendClient {
@@ -610,6 +613,8 @@ object ArgosBackendClient {
                     InstagramTopPost(
                         shortcode = p.optString("shortcode"),
                         url = p.optString("url"),
+                        imageUrl = p.optString("image_url").ifBlank { null },
+                        videoUrl = p.optString("video_url").ifBlank { null },
                         caption = p.optString("caption"),
                         likes = p.optInt("likes", 0),
                         comments = p.optInt("comments", 0),
@@ -623,27 +628,29 @@ object ArgosBackendClient {
         }
     }
 
+    private fun parseStoryArray(arr: JSONArray?): List<InstagramStoryItem> = buildList {
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val s = arr.optJSONObject(i) ?: continue
+                add(
+                    InstagramStoryItem(
+                        url = s.optString("url"),
+                        imageUrl = s.optString("image_url").ifBlank { null },
+                        videoUrl = s.optString("video_url").ifBlank { null },
+                        isVideo = s.optBoolean("is_video", false),
+                        timestamp = s.optString("timestamp").ifBlank { null },
+                        caption = s.optString("caption").ifBlank { null },
+                        linkSticker = s.optString("link_sticker").ifBlank { null }
+                    )
+                )
+            }
+        }
+    }
+
     private fun parseInstagramSummary(obj: JSONObject): InstagramReportSummary {
         val topPosts = parsePostArray(obj.optJSONArray("top_posts"))
         val taggedPosts = parsePostArray(obj.optJSONArray("tagged_posts"))
-        val storiesArr = obj.optJSONArray("stories")
-        val stories = buildList {
-            if (storiesArr != null) {
-                for (i in 0 until storiesArr.length()) {
-                    val s = storiesArr.optJSONObject(i) ?: continue
-                    add(
-                        InstagramStoryItem(
-                            url = s.optString("url"),
-                            videoUrl = s.optString("video_url").ifBlank { null },
-                            isVideo = s.optBoolean("is_video", false),
-                            timestamp = s.optString("timestamp").ifBlank { null },
-                            caption = s.optString("caption").ifBlank { null },
-                            linkSticker = s.optString("link_sticker").ifBlank { null }
-                        )
-                    )
-                }
-            }
-        }
+        val stories = parseStoryArray(obj.optJSONArray("stories"))
         val hlArr = obj.optJSONArray("highlights")
         val highlights = buildList {
             if (hlArr != null) {
@@ -653,7 +660,9 @@ object ArgosBackendClient {
                         InstagramHighlightItem(
                             title = h.optString("title", "Destaque"),
                             url = h.optString("url"),
-                            itemsCount = h.optInt("items_count", 0)
+                            coverUrl = h.optString("cover_url").ifBlank { null },
+                            itemsCount = h.optInt("items_count", 0),
+                            items = parseStoryArray(h.optJSONArray("items"))
                         )
                     )
                 }
@@ -1000,5 +1009,90 @@ object ArgosBackendClient {
             )
             JSONObject(raw).optString("reply", "").ifBlank { "Sem resposta da IA." }
         }
+    }
+
+    // ==========================================
+    // Proxy Anônimo de Mídia via Servidor Argos
+    // ==========================================
+
+    private val imageMemoryCache: MutableMap<String, ByteArray> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, ByteArray>(36, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > 36
+        }
+    )
+
+    suspend fun fetchProxiedImageBytes(
+        settings: ScanSettings,
+        remoteUrl: String
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val clean = remoteUrl.trim()
+        if (clean.isBlank()) return@withContext null
+        imageMemoryCache[clean]?.let { return@withContext it }
+
+        val baseUrl = normalizeBaseUrl(settings.serverUrl)
+        if (baseUrl.isBlank()) return@withContext null
+
+        runCatching {
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val url = URL("$baseUrl/api/proxy-image?url=$encoded")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 12_000
+                readTimeout = 20_000
+                instanceFollowRedirects = false
+                applySecurityHeaders(this, settings)
+                setRequestProperty("Accept", "image/*,*/*")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@withContext null
+                val bytes = conn.inputStream.use { it.readBytes() }
+                if (bytes.isNotEmpty() && bytes.size <= 5 * 1024 * 1024) {
+                    imageMemoryCache[clean] = bytes
+                }
+                bytes.takeIf { it.isNotEmpty() }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    suspend fun downloadProxiedVideoToCache(
+        settings: ScanSettings,
+        remoteUrl: String,
+        cacheDir: File
+    ): File? = withContext(Dispatchers.IO) {
+        val clean = remoteUrl.trim()
+        val baseUrl = normalizeBaseUrl(settings.serverUrl)
+        if (clean.isBlank() || baseUrl.isBlank()) return@withContext null
+
+        val fileName = "argos_anon_${clean.hashCode().toUInt()}.mp4"
+        val outFile = File(cacheDir, fileName)
+        if (outFile.exists() && outFile.length() > 1024L) {
+            return@withContext outFile
+        }
+
+        runCatching {
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val url = URL("$baseUrl/api/proxy-video?url=$encoded")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 45_000
+                instanceFollowRedirects = false
+                applySecurityHeaders(this, settings)
+                setRequestProperty("Accept", "video/*,*/*")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@withContext null
+                conn.inputStream.use { input ->
+                    outFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                outFile.takeIf { it.exists() && it.length() > 0L }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 }
