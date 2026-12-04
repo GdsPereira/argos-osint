@@ -14,7 +14,6 @@ import com.argos.netlite.model.MobileCaseDetail
 import com.argos.netlite.model.MobileCaseItem
 import com.argos.netlite.model.OmniHunterState
 import com.argos.netlite.model.ScanSettings
-import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
