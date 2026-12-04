@@ -314,3 +314,103 @@ def test_mobile_instagram_scan_polling_reports_and_ai_chat(client):
         )
         assert res_chat.status_code == 200
         assert "18h" in res_chat.json()["reply"]
+
+
+def test_mobile_case_graph_projection(client):
+    big_case = {
+        "case_id": "case_graph_1",
+        "target": "acme.com.br",
+        "entity_graph": {
+            "total_nodes": 55,
+            "total_edges": 70,
+            "nodes": [
+                {"id": f"n{i}", "label": f"Node {i}", "type": "breach" if i == 1 else "domain", "metadata": {"value": f"v{i}"}}
+                for i in range(55)
+            ],
+            "edges": [
+                {"source": "n0", "target": f"n{i}", "label": "links"}
+                for i in range(1, 55)
+            ],
+        },
+    }
+    with patch("repository.get_osint_case_by_id", new_callable=AsyncMock, return_value=big_case):
+        res = client.get("/api/mobile/cases/case_graph_1/graph")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["case_id"] == "case_graph_1"
+        assert body["target"] == "acme.com.br"
+        assert len(body["nodes"]) == 40
+        # Arestas para nós além do índice 39 devem ser filtradas para integridade
+        assert all(int(e["target"][1:]) < 40 for e in body["edges"])
+        breach_node = next(n for n in body["nodes"] if n["id"] == "n1")
+        assert breach_node["risk"] == "HIGH"
+
+
+def test_mobile_multi_search_dispatch_job_runs_and_ai_audit(client):
+    fake_job = SimpleNamespace(id="job_multi_1")
+    with patch.object(main.job_manager, "create_job", new_callable=AsyncMock, return_value=fake_job), \
+         patch("main._run_multi_search_background", new_callable=AsyncMock):
+        res_post = client.post(
+            "/api/mobile/multi-search",
+            json={"query": "osint brasil", "search_mode": "topic", "platforms": ["youtube", "reddit"], "limit": 10},
+        )
+        assert res_post.status_code == 202
+        assert res_post.json()["job_id"] == "job_multi_1"
+
+    fake_run = {
+        "db_id": "sr_123",
+        "query": "osint brasil",
+        "search_mode": "topic",
+        "platforms_requested": ["youtube", "reddit"],
+        "total_items": 2,
+        "platform_summaries": {"youtube": {"count": 1}, "reddit": {"count": 1}},
+        "posts": [
+            {"platform": "youtube", "author_username": "canal1", "title": "Guia OSINT", "url": "https://yt.example/1", "views": 1200},
+            {"platform": "reddit", "author_username": "user2", "content": "Discussão técnica", "url": "https://rd.example/2", "likes": 45, "comments_count": 8},
+        ],
+    }
+    completed_job = SimpleNamespace(
+        id="job_multi_1",
+        status=jobs.JobStatus.COMPLETED,
+        progress="Concluído",
+        result=fake_run,
+        error=None,
+    )
+    with patch.object(main.job_manager, "get_job", new_callable=AsyncMock, return_value=completed_job):
+        res_job = client.get("/api/mobile/multi-search/jobs/job_multi_1")
+        assert res_job.status_code == 200
+        jdata = res_job.json()
+        assert jdata["status"] == "completed"
+        assert jdata["summary"]["search_id"] == "sr_123"
+        assert jdata["summary"]["platform_counts"]["youtube"] == 1
+        assert len(jdata["summary"]["top_items"]) == 2
+
+    with patch("repository.list_search_runs", new_callable=AsyncMock, return_value=[
+        {"id": "sr_123", "query": "osint brasil", "search_mode": "topic", "platforms": ["youtube", "reddit"], "total_items": 2, "created_at": "2026-12-03T12:00:00Z"}
+    ]):
+        res_runs = client.get("/api/mobile/multi-search/runs?limit=15")
+        assert res_runs.status_code == 200
+        assert res_runs.json()["items"][0]["id"] == "sr_123"
+
+    with patch("repository.get_search_run_by_id", new_callable=AsyncMock, return_value=fake_run):
+        res_detail = client.get("/api/mobile/multi-search/runs/sr_123")
+        assert res_detail.status_code == 200
+        assert res_detail.json()["query"] == "osint brasil"
+
+    with patch("repository.get_search_run_by_id", new_callable=AsyncMock, return_value=fake_run), \
+         patch("repository.save_omnichannel_report", new_callable=AsyncMock, return_value="omni_1"), \
+         patch("ai_service.generate_omnichannel_audit", new_callable=AsyncMock, return_value={
+             "report": {
+                 "executive_summary": "Forte tração em vídeo e comunidade técnica.",
+                 "strategic_recommendations": ["Expandir para TikTok"],
+                 "content_repurpose_ideas": [{"source_platform": "reddit", "target_platform": "youtube", "concept": "Shorts FAQ"}],
+             },
+             "meta": {"provider": "gemini", "model": "gemini-3.5-flash"},
+         }):
+        res_audit = client.post("/api/mobile/multi-search/runs/sr_123/ai-audit")
+        assert res_audit.status_code == 200
+        adata = res_audit.json()
+        assert adata["search_id"] == "sr_123"
+        assert "tração" in adata["executive_summary"]
+        assert "Expandir para TikTok" in adata["key_insights"]
+        assert len(adata["content_ideas"]) == 1

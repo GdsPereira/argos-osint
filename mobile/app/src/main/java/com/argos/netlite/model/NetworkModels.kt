@@ -218,7 +218,13 @@ data class WifiAnalyzerState(
     val recommendedChannel5: Int? = null,
     val openNetworksCount: Int = 0,
     val lastUpdatedMs: Long = 0L,
-    val note: String? = null
+    val note: String? = null,
+    val currentLatitude: Double? = null,
+    val currentLongitude: Double? = null,
+    val locationAccuracyMeters: Float? = null,
+    val evilTwinSsids: Set<String> = emptySet(),
+    val mappedPoints: List<GeoWifiPoint> = emptyList(),
+    val isContinuousMapping: Boolean = false
 )
 
 data class SpeedTestState(
@@ -531,4 +537,137 @@ data class ScanDiffReport(
     val addedHosts: List<DiscoveredHost>,
     val removedHosts: List<DiscoveredHost>,
     val portChangedHosts: List<Triple<DiscoveredHost, List<Int>, List<Int>>>
+)
+
+// ==========================================
+// Grafo de Entidades (BFF /api/mobile/cases/{id}/graph)
+// ==========================================
+
+data class GraphNode(
+    val id: String,
+    val label: String,
+    val type: String,
+    val risk: String,
+    val value: String
+)
+
+data class GraphEdge(
+    val source: String,
+    val target: String,
+    val label: String
+)
+
+data class MobileCaseGraph(
+    val caseId: String,
+    val target: String,
+    val totalNodes: Int,
+    val totalEdges: Int,
+    val nodes: List<GraphNode>,
+    val edges: List<GraphEdge>
+)
+
+// ==========================================
+// Multi-Rede 360° (Social Listening BFF)
+// ==========================================
+
+data class MultiSearchItem(
+    val platform: String,
+    val title: String,
+    val author: String,
+    val url: String,
+    val engagement: Int,
+    val publishedAt: String
+)
+
+data class MultiSearchSummary(
+    val searchId: String,
+    val query: String,
+    val searchMode: String,
+    val platforms: List<String>,
+    val totalItems: Int,
+    val platformCounts: Map<String, Int>,
+    val topItems: List<MultiSearchItem>
+)
+
+data class MultiSearchRunItem(
+    val id: String,
+    val query: String,
+    val searchMode: String,
+    val platforms: List<String>,
+    val totalItems: Int,
+    val createdAt: String?
+)
+
+data class MultiSearchAiAudit(
+    val searchId: String,
+    val executiveSummary: String,
+    val keyInsights: List<String>,
+    val contentIdeas: List<String>,
+    val provider: String,
+    val model: String
+)
+
+data class MultiSearchState(
+    val isRunning: Boolean = false,
+    val query: String = "",
+    val searchMode: String = "topic",
+    val selectedPlatforms: Set<String> = setOf("youtube", "reddit", "tiktok", "twitter", "instagram", "web"),
+    val statusLabel: String = "Pronto",
+    val summary: MultiSearchSummary? = null,
+    val aiAudit: MultiSearchAiAudit? = null,
+    val isAuditing: Boolean = false,
+    val error: String? = null
+)
+
+// ==========================================
+// OSINT Lab / Ferramentas Rápidas (Server-Offload)
+// ==========================================
+
+enum class QuickOsintTool(val label: String, val placeholder: String) {
+    BREACH("Breach", "email@alvo.com ou domínio"),
+    PWNED_PASSWORD("Senha Vazada", "Senha ou hash SHA-1 para checar k-Anonymity"),
+    CNPJ("CNPJ / QSA", "00.000.000/0001-91"),
+    DORK("Dorks", "domínio.com.br ou @alvo"),
+    WAYBACK("Wayback", "https://exemplo.com.br"),
+    BULK_IOC("Extrair IOCs", "Cole logs, e-mails, IPs ou hashes..."),
+    BYOK_KEYS("Chaves API", "Gerenciar chaves BYOK do servidor")
+}
+
+data class QuickOsintResult(
+    val tool: QuickOsintTool,
+    val target: String,
+    val title: String,
+    val riskLevel: String = "LOW",
+    val summaryLines: List<String> = emptyList(),
+    val highlights: List<String> = emptyList(),
+    val rawJsonPreview: String? = null,
+    val error: String? = null
+)
+
+data class ServerApiKeyStatus(
+    val keyName: String,
+    val configured: Boolean,
+    val maskedValue: String
+)
+
+// ==========================================
+// Wi-Fi Geolocalizado (Wardriving / Geo-Map)
+// ==========================================
+
+data class GeoWifiPoint(
+    val bssid: String,
+    val ssid: String,
+    val rssiDbm: Int,
+    val channel: Int,
+    val band: String,
+    val securityType: String,
+    val isOpen: Boolean,
+    val vendor: String?,
+    val latitude: Double?,
+    val longitude: Double?,
+    val accuracyMeters: Float?,
+    val firstSeenMs: Long,
+    val lastSeenMs: Long,
+    val seenCount: Int,
+    val isEvilTwinSuspect: Boolean
 )

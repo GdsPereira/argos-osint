@@ -124,4 +124,23 @@ class AdvancedToolsTest {
         assertEquals(listOf("cloud", "cdn"), parsed.tags)
         assertEquals(listOf("cpe:/a:nginx:nginx"), parsed.cpes)
     }
+
+    @Test
+    fun `WifiAnalyzerEngine detects Evil Twin SSIDs and computes geo distances`() {
+        val aps = listOf(
+            WifiAccessPoint("CorpNet", "AA:BB:CC:11:22:01", -50, 80, 2412, 1, "2.4 GHz", 20, "WPA2", false, null, false),
+            WifiAccessPoint("CorpNet", "DE:AD:BE:EF:00:02", -35, 95, 2412, 1, "2.4 GHz", 20, "ABERTA (Sem Senha)", true, null, false),
+            WifiAccessPoint("HomeSafe", "AA:BB:CC:11:22:03", -60, 65, 5180, 36, "5 GHz", 80, "WPA3", false, null, false)
+        )
+        val suspects = WifiAnalyzerEngine.detectEvilTwinSsids(aps)
+        assertEquals(setOf("CorpNet"), suspects)
+        assertFalse("HomeSafe" in suspects)
+
+        val dist = WifiAnalyzerEngine.haversineMeters(-23.5505, -46.6333, -23.5515, -46.6333)
+        assertTrue(dist in 105.0..120.0)
+
+        val nearM = WifiAnalyzerEngine.estimateDistanceMeters(-40, 2437)
+        val farM = WifiAnalyzerEngine.estimateDistanceMeters(-85, 2437)
+        assertTrue(farM > nearM)
+    }
 }

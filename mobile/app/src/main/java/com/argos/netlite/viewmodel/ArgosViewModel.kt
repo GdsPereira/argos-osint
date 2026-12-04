@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.argos.netlite.data.ScanHistoryStore
+import com.argos.netlite.data.WifiGeoStore
 import com.argos.netlite.model.AiChatMessage
 import com.argos.netlite.model.ArgosBackendStatus
 import com.argos.netlite.model.ConsolidatedAiReport
@@ -21,14 +22,20 @@ import com.argos.netlite.model.IpIntelResult
 import com.argos.netlite.model.LanScanProgress
 import com.argos.netlite.model.MacAnalysisResult
 import com.argos.netlite.model.MobileCaseDetail
+import com.argos.netlite.model.MobileCaseGraph
 import com.argos.netlite.model.MobileCaseItem
+import com.argos.netlite.model.MultiSearchRunItem
+import com.argos.netlite.model.MultiSearchState
 import com.argos.netlite.model.OmniHunterState
 import com.argos.netlite.model.PingSummary
 import com.argos.netlite.model.PortScanPreset
 import com.argos.netlite.model.PortScanProgress
+import com.argos.netlite.model.QuickOsintResult
+import com.argos.netlite.model.QuickOsintTool
 import com.argos.netlite.model.SavedScanRecord
 import com.argos.netlite.model.ScanDiffReport
 import com.argos.netlite.model.ScanSettings
+import com.argos.netlite.model.ServerApiKeyStatus
 import com.argos.netlite.model.SpeedTestState
 import com.argos.netlite.model.SubnetInfo
 import com.argos.netlite.model.TracerouteProgress
@@ -49,9 +56,11 @@ import com.argos.netlite.network.TracerouteEngine
 import com.argos.netlite.network.WakeOnLanEngine
 import com.argos.netlite.network.WifiAnalyzerEngine
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
@@ -67,7 +76,9 @@ enum class MainTab(val label: String) {
 enum class IntelSubTab(val label: String) {
     CASES("Casos"),
     INSTAGRAM("Instagram"),
-    OMNI("Omni-IA")
+    MULTI("Multi-Rede"),
+    OMNI("Omni-IA"),
+    LAB("Lab")
 }
 
 enum class ToolTab(val label: String) {
@@ -98,6 +109,7 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
 
     private val networkProvider = NetworkInfoProvider(application)
     private val historyStore = ScanHistoryStore(application)
+    private val wifiGeoStore = WifiGeoStore(application)
 
     private val _activeTab = MutableStateFlow(MainTab.NETWORK)
     val activeTab: StateFlow<MainTab> = _activeTab.asStateFlow()
@@ -296,33 +308,76 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
     private val _isSendingInstagramChat = MutableStateFlow(false)
     val isSendingInstagramChat: StateFlow<Boolean> = _isSendingInstagramChat.asStateFlow()
 
+    // BFF Thin-Client: Grafo de Caso, Multi-Rede 360° & OSINT Lab
+    private val _caseGraph = MutableStateFlow<MobileCaseGraph?>(null)
+    val caseGraph: StateFlow<MobileCaseGraph?> = _caseGraph.asStateFlow()
+
+    private val _isLoadingCaseGraph = MutableStateFlow(false)
+    val isLoadingCaseGraph: StateFlow<Boolean> = _isLoadingCaseGraph.asStateFlow()
+
+    private val _multiSearchState = MutableStateFlow(MultiSearchState())
+    val multiSearchState: StateFlow<MultiSearchState> = _multiSearchState.asStateFlow()
+
+    private val _multiSearchRuns = MutableStateFlow<List<MultiSearchRunItem>>(emptyList())
+    val multiSearchRuns: StateFlow<List<MultiSearchRunItem>> = _multiSearchRuns.asStateFlow()
+
+    private val _isLoadingMultiRuns = MutableStateFlow(false)
+    val isLoadingMultiRuns: StateFlow<Boolean> = _isLoadingMultiRuns.asStateFlow()
+
+    private val _selectedLabTool = MutableStateFlow(QuickOsintTool.BREACH)
+    val selectedLabTool: StateFlow<QuickOsintTool> = _selectedLabTool.asStateFlow()
+
+    private val _labInput = MutableStateFlow("")
+    val labInput: StateFlow<String> = _labInput.asStateFlow()
+
+    private val _labResult = MutableStateFlow<QuickOsintResult?>(null)
+    val labResult: StateFlow<QuickOsintResult?> = _labResult.asStateFlow()
+
+    private val _isRunningLab = MutableStateFlow(false)
+    val isRunningLab: StateFlow<Boolean> = _isRunningLab.asStateFlow()
+
+    private val _serverKeys = MutableStateFlow<List<ServerApiKeyStatus>>(emptyList())
+    val serverKeys: StateFlow<List<ServerApiKeyStatus>> = _serverKeys.asStateFlow()
+
+    private val _isLoadingServerKeys = MutableStateFlow(false)
+    val isLoadingServerKeys: StateFlow<Boolean> = _isLoadingServerKeys.asStateFlow()
+
     private var lanScanJob: Job? = null
     private var portScanJob: Job? = null
     private var pingJob: Job? = null
     private var tracerouteJob: Job? = null
     private var speedTestJob: Job? = null
+    private var wifiContinuousJob: Job? = null
 
     init {
         refreshNetworkInfo(fetchPublicIp = _settings.value.autoFetchPublicIp)
+        val cachedGeo = wifiGeoStore.loadPoints()
+        if (cachedGeo.isNotEmpty()) {
+            _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(mappedPoints = cachedGeo)
+        }
     }
 
     fun selectTab(tab: MainTab) {
         _activeTab.value = tab
         if (tab == MainTab.INTEL) {
-            if (_activeIntelSubTab.value == IntelSubTab.CASES && _cases.value.isEmpty() && !_isLoadingCases.value) {
-                loadCases()
-            } else if (_activeIntelSubTab.value == IntelSubTab.INSTAGRAM && _instagramReports.value.isEmpty() && !_isLoadingInstagramReports.value) {
-                loadInstagramReports()
+            when (_activeIntelSubTab.value) {
+                IntelSubTab.CASES -> if (_cases.value.isEmpty() && !_isLoadingCases.value) loadCases()
+                IntelSubTab.INSTAGRAM -> if (_instagramReports.value.isEmpty() && !_isLoadingInstagramReports.value) loadInstagramReports()
+                IntelSubTab.MULTI -> if (_multiSearchRuns.value.isEmpty() && !_isLoadingMultiRuns.value) loadMultiSearchRuns()
+                IntelSubTab.LAB -> if (_serverKeys.value.isEmpty() && !_isLoadingServerKeys.value) loadServerKeys()
+                else -> {}
             }
         }
     }
 
     fun selectIntelSubTab(subTab: IntelSubTab) {
         _activeIntelSubTab.value = subTab
-        if (subTab == IntelSubTab.CASES && _cases.value.isEmpty() && !_isLoadingCases.value) {
-            loadCases()
-        } else if (subTab == IntelSubTab.INSTAGRAM && _instagramReports.value.isEmpty() && !_isLoadingInstagramReports.value) {
-            loadInstagramReports()
+        when (subTab) {
+            IntelSubTab.CASES -> if (_cases.value.isEmpty() && !_isLoadingCases.value) loadCases()
+            IntelSubTab.INSTAGRAM -> if (_instagramReports.value.isEmpty() && !_isLoadingInstagramReports.value) loadInstagramReports()
+            IntelSubTab.MULTI -> if (_multiSearchRuns.value.isEmpty() && !_isLoadingMultiRuns.value) loadMultiSearchRuns()
+            IntelSubTab.LAB -> if (_serverKeys.value.isEmpty() && !_isLoadingServerKeys.value) loadServerKeys()
+            else -> {}
         }
     }
 
@@ -548,15 +603,83 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Wi-Fi Analyzer ---
+    // --- Wi-Fi Analyzer & Mapa Geolocalizado ---
     fun scanWifiAnalyzer() {
         viewModelScope.launch {
-            val hasPerm = networkProvider.hasWifiLocationPermissions()
-            _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(isLoading = true, hasPermission = hasPerm)
-            _wifiAnalyzerState.value = WifiAnalyzerEngine.scanNearbyNetworks(
-                context = getApplication(),
-                hasPermission = hasPerm,
-                currentBssid = _wifiInfo.value.bssid
+            runSingleWifiScan()
+        }
+    }
+
+    private suspend fun runSingleWifiScan() {
+        val hasPerm = networkProvider.hasWifiLocationPermissions()
+        val prev = _wifiAnalyzerState.value
+        _wifiAnalyzerState.value = prev.copy(isLoading = true, hasPermission = hasPerm)
+        val scanned = WifiAnalyzerEngine.scanNearbyNetworks(
+            context = getApplication(),
+            hasPermission = hasPerm,
+            currentBssid = _wifiInfo.value.bssid
+        )
+        val updatedPoints = if (scanned.hasPermission && scanned.accessPoints.isNotEmpty()) {
+            wifiGeoStore.mergeScan(
+                aps = scanned.accessPoints,
+                lat = scanned.currentLatitude,
+                lon = scanned.currentLongitude,
+                accuracy = scanned.locationAccuracyMeters,
+                evilTwinSsids = scanned.evilTwinSsids
+            )
+        } else {
+            wifiGeoStore.loadPoints()
+        }
+        _wifiAnalyzerState.value = scanned.copy(
+            mappedPoints = updatedPoints,
+            isContinuousMapping = _wifiAnalyzerState.value.isContinuousMapping
+        )
+    }
+
+    fun toggleContinuousWifiMapping() {
+        if (_wifiAnalyzerState.value.isContinuousMapping) {
+            wifiContinuousJob?.cancel()
+            wifiContinuousJob = null
+            _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(isContinuousMapping = false)
+            return
+        }
+        _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(isContinuousMapping = true)
+        wifiContinuousJob = viewModelScope.launch {
+            while (isActive) {
+                runSingleWifiScan()
+                delay(12_000L)
+            }
+        }
+    }
+
+    fun clearWifiGeoMap() {
+        wifiGeoStore.clear()
+        _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(mappedPoints = emptyList())
+    }
+
+    fun exportWifiGeoJson(): String {
+        val pts = _wifiAnalyzerState.value.mappedPoints
+        return wifiGeoStore.exportGeoJson(pts)
+    }
+
+    fun syncWifiMapToArgos() {
+        val state = _wifiAnalyzerState.value
+        val pts = state.mappedPoints
+        if (pts.isEmpty()) {
+            _syncCaseStatus.value = "Nenhum ponto Wi-Fi mapeado ainda para enviar ao servidor."
+            return
+        }
+        viewModelScope.launch {
+            _syncCaseStatus.value = "Enviando Mapa Wi-Fi (${pts.size} APs) para o servidor Argos..."
+            val res = ArgosBackendClient.saveWifiMapCase(
+                settings = _settings.value,
+                points = pts,
+                currentLat = state.currentLatitude,
+                currentLon = state.currentLongitude
+            )
+            _syncCaseStatus.value = res.fold(
+                onSuccess = { it },
+                onFailure = { "Erro ao salvar mapa Wi-Fi: ${it.message}" }
             )
         }
     }
@@ -838,10 +961,14 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isLoadingCaseDetail.value = true
             _caseActionMessage.value = null
+            _caseGraph.value = null
             val res = ArgosBackendClient.fetchCaseDetail(_settings.value, caseId)
             _isLoadingCaseDetail.value = false
             res.fold(
-                onSuccess = { _selectedCase.value = it },
+                onSuccess = {
+                    _selectedCase.value = it
+                    loadCaseGraph(caseId)
+                },
                 onFailure = { _caseActionMessage.value = "Erro ao abrir caso: ${it.message}" }
             )
         }
@@ -849,6 +976,16 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeCaseDetail() {
         _selectedCase.value = null
+        _caseGraph.value = null
+    }
+
+    fun loadCaseGraph(caseId: String) {
+        viewModelScope.launch {
+            _isLoadingCaseGraph.value = true
+            val res = ArgosBackendClient.fetchCaseGraph(_settings.value, caseId)
+            _isLoadingCaseGraph.value = false
+            res.onSuccess { _caseGraph.value = it }
+        }
     }
 
     fun saveCaseNotes(caseId: String, notes: String, addPivot: String? = null) {
@@ -1161,5 +1298,179 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearHistoryDiff() {
         _diffReport.value = null
+    }
+
+    // --- BFF Thin-Client: Multi-Rede 360° ---
+    fun onMultiSearchQueryChange(query: String) {
+        _multiSearchState.value = _multiSearchState.value.copy(query = query)
+    }
+
+    fun setMultiSearchMode(mode: String) {
+        _multiSearchState.value = _multiSearchState.value.copy(searchMode = mode)
+    }
+
+    fun toggleMultiSearchPlatform(platform: String) {
+        val current = _multiSearchState.value.selectedPlatforms.toMutableSet()
+        if (platform in current) {
+            if (current.size > 1) current.remove(platform)
+        } else {
+            current.add(platform)
+        }
+        _multiSearchState.value = _multiSearchState.value.copy(selectedPlatforms = current)
+    }
+
+    fun runMultiSearch() {
+        val state = _multiSearchState.value
+        val q = state.query.trim()
+        if (q.isBlank() || state.isRunning) return
+        viewModelScope.launch {
+            _multiSearchState.value = state.copy(
+                isRunning = true,
+                statusLabel = "Iniciando coleta Multi-Rede...",
+                error = null,
+                aiAudit = null
+            )
+            val res = ArgosBackendClient.runMultiSearchWithPolling(
+                settings = _settings.value,
+                query = q,
+                searchMode = state.searchMode,
+                platforms = state.selectedPlatforms.toList(),
+                onProgress = { msg ->
+                    _multiSearchState.value = _multiSearchState.value.copy(statusLabel = msg)
+                }
+            )
+            res.fold(
+                onSuccess = { summary ->
+                    _multiSearchState.value = _multiSearchState.value.copy(
+                        isRunning = false,
+                        statusLabel = "Busca concluída (${summary.totalItems} itens)",
+                        summary = summary
+                    )
+                    loadMultiSearchRuns()
+                },
+                onFailure = { err ->
+                    _multiSearchState.value = _multiSearchState.value.copy(
+                        isRunning = false,
+                        statusLabel = "Erro",
+                        error = err.message ?: "Falha na busca Multi-Rede"
+                    )
+                }
+            )
+        }
+    }
+
+    fun loadMultiSearchRuns() {
+        viewModelScope.launch {
+            _isLoadingMultiRuns.value = true
+            val res = ArgosBackendClient.fetchMultiSearchRuns(_settings.value, limit = 15)
+            _isLoadingMultiRuns.value = false
+            res.onSuccess { _multiSearchRuns.value = it }
+        }
+    }
+
+    fun openMultiSearchRun(searchId: String) {
+        viewModelScope.launch {
+            _multiSearchState.value = _multiSearchState.value.copy(
+                isRunning = true,
+                statusLabel = "Carregando busca $searchId...",
+                error = null,
+                aiAudit = null
+            )
+            val res = ArgosBackendClient.fetchMultiSearchRunDetail(_settings.value, searchId)
+            res.fold(
+                onSuccess = { summary ->
+                    _multiSearchState.value = _multiSearchState.value.copy(
+                        isRunning = false,
+                        query = summary.query,
+                        searchMode = summary.searchMode,
+                        statusLabel = "${summary.totalItems} itens carregados",
+                        summary = summary
+                    )
+                },
+                onFailure = { err ->
+                    _multiSearchState.value = _multiSearchState.value.copy(
+                        isRunning = false,
+                        error = err.message ?: "Erro ao abrir busca"
+                    )
+                }
+            )
+        }
+    }
+
+    fun runMultiSearchAiAudit() {
+        val searchId = _multiSearchState.value.summary?.searchId?.takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch {
+            _multiSearchState.value = _multiSearchState.value.copy(isAuditing = true, error = null)
+            val res = ArgosBackendClient.requestMultiSearchAiAudit(_settings.value, searchId)
+            res.fold(
+                onSuccess = { audit ->
+                    _multiSearchState.value = _multiSearchState.value.copy(isAuditing = false, aiAudit = audit)
+                },
+                onFailure = { err ->
+                    _multiSearchState.value = _multiSearchState.value.copy(
+                        isAuditing = false,
+                        error = "Erro na Auditoria IA 360°: ${err.message}"
+                    )
+                }
+            )
+        }
+    }
+
+    // --- BFF Thin-Client: OSINT Lab & Chaves BYOK ---
+    fun selectLabTool(tool: QuickOsintTool) {
+        _selectedLabTool.value = tool
+        _labResult.value = null
+        if (tool == QuickOsintTool.BYOK_KEYS && _serverKeys.value.isEmpty()) {
+            loadServerKeys()
+        }
+    }
+
+    fun onLabInputChange(value: String) {
+        _labInput.value = value
+    }
+
+    fun runLabTool() {
+        val tool = _selectedLabTool.value
+        val input = _labInput.value.trim()
+        if (tool == QuickOsintTool.BYOK_KEYS) {
+            loadServerKeys()
+            return
+        }
+        if (input.isBlank() || _isRunningLab.value) return
+        viewModelScope.launch {
+            _isRunningLab.value = true
+            val res = ArgosBackendClient.runQuickOsintTool(_settings.value, tool, input)
+            _isRunningLab.value = false
+            _labResult.value = res.fold(
+                onSuccess = { it },
+                onFailure = { err ->
+                    QuickOsintResult(
+                        tool = tool,
+                        target = input,
+                        title = "Erro na consulta",
+                        riskLevel = "HIGH",
+                        error = err.message ?: "Falha de comunicação com servidor"
+                    )
+                }
+            )
+        }
+    }
+
+    fun loadServerKeys() {
+        viewModelScope.launch {
+            _isLoadingServerKeys.value = true
+            val res = ArgosBackendClient.fetchServerKeys(_settings.value)
+            _isLoadingServerKeys.value = false
+            res.onSuccess { _serverKeys.value = it }
+        }
+    }
+
+    fun saveServerKey(keyName: String, value: String) {
+        viewModelScope.launch {
+            _isLoadingServerKeys.value = true
+            val res = ArgosBackendClient.saveServerKey(_settings.value, keyName, value)
+            _isLoadingServerKeys.value = false
+            res.onSuccess { _serverKeys.value = it }
+        }
     }
 }

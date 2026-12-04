@@ -1,6 +1,9 @@
 package com.argos.netlite.network
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.location.Location
+import android.location.LocationManager
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -11,6 +14,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 object WifiAnalyzerEngine {
 
@@ -142,6 +151,8 @@ object WifiAnalyzerEngine {
         }.filter { it.apCount > 0 || it.channel in listOf(36, 40, 44, 48, 149, 153, 157, 161) }
 
         val (best24, best5) = computeChannelRecommendations(aps)
+        val evilTwinSsids = detectEvilTwinSsids(aps)
+        val location = readBestLocation(context)
 
         WifiAnalyzerState(
             isLoading = false,
@@ -153,12 +164,81 @@ object WifiAnalyzerEngine {
             recommendedChannel5 = best5,
             openNetworksCount = aps.count { it.isOpen },
             lastUpdatedMs = System.currentTimeMillis(),
+            currentLatitude = location?.latitude,
+            currentLongitude = location?.longitude,
+            locationAccuracyMeters = location?.accuracy,
+            evilTwinSsids = evilTwinSsids,
             note = when {
                 aps.isEmpty() -> "Nenhuma rede Wi-Fi retornada pelo sistema. Verifique se o GPS/Localização do aparelho está ligado."
+                location == null -> "Wi-Fi escaneado, mas GPS sem fix recente. Ative a Localização para plotar coordenadas no mapa."
                 !scanStarted -> "Exibindo último cache Wi-Fi do Android (limite de throttle do sistema)."
                 else -> null
             }
         )
+    }
+
+    /**
+     * Detecta possíveis ataques Evil Twin: mesmo SSID visível transmitido com rede Aberta/WEP
+     * em paralelo a um BSSID seguro (WPA2/WPA3) ou com perfis conflitantes de segurança.
+     */
+    fun detectEvilTwinSsids(aps: List<WifiAccessPoint>): Set<String> {
+        val grouped = aps
+            .filter { it.ssid != "<SSID Oculto>" && it.ssid.isNotBlank() }
+            .groupBy { it.ssid }
+
+        val suspicious = mutableSetOf<String>()
+        for ((ssid, list) in grouped) {
+            if (list.size < 2) continue
+            val hasOpenOrWep = list.any { it.isOpen || it.securityType.contains("WEP", ignoreCase = true) }
+            val hasStrongCrypto = list.any { !it.isOpen && (it.securityType.contains("WPA2") || it.securityType.contains("WPA3") || it.securityType.contains("Enterprise")) }
+            if (hasOpenOrWep && hasStrongCrypto) {
+                suspicious.add(ssid)
+            }
+        }
+        return suspicious
+    }
+
+    /** Distância em metros entre duas coordenadas (fórmula de Haversine). */
+    fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371000.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = sin(dLat / 2).pow(2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2)
+        val c = 2 * atan2(sqrt(a), sqrt(1 - a))
+        return r * c
+    }
+
+    /** Distância estimada via Free-Space Path Loss (FSPL), limitada a 1..120m para o radar. */
+    fun estimateDistanceMeters(rssiDbm: Int, frequencyMhz: Int): Double {
+        val freq = frequencyMhz.coerceAtLeast(2400).toDouble()
+        val exp = (27.55 - (20.0 * log10(freq)) + abs(rssiDbm.toDouble())) / 20.0
+        return 10.0.pow(exp).coerceIn(1.0, 120.0)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readBestLocation(context: Context): Location? {
+        val lm = context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            ?: return null
+        val providers = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        )
+        var best: Location? = null
+        val now = System.currentTimeMillis()
+        for (provider in providers) {
+            val loc = runCatching { lm.getLastKnownLocation(provider) }.getOrNull() ?: continue
+            val isBest = when {
+                best == null -> true
+                (now - loc.time) < 120_000L && (now - best!!.time) > 120_000L -> true
+                loc.accuracy < best!!.accuracy && abs(loc.time - best!!.time) < 60_000L -> true
+                loc.time > best!!.time + 30_000L -> true
+                else -> false
+            }
+            if (isBest) best = loc
+        }
+        return best
     }
 
     @Suppress("DEPRECATION")

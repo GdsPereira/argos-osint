@@ -1,5 +1,6 @@
 package com.argos.netlite.ui.screens
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -28,7 +29,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timeline
@@ -51,6 +55,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -58,6 +63,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,17 +76,27 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.argos.netlite.model.GeoWifiPoint
 import com.argos.netlite.model.PingSample
 import com.argos.netlite.model.PortScanPreset
 import com.argos.netlite.model.WifiChannelStat
+import com.argos.netlite.network.WifiAnalyzerEngine
+import com.argos.netlite.ui.components.ArgosBentoMetric
+import com.argos.netlite.ui.components.ArgosGlassCard
+import com.argos.netlite.ui.components.ArgosGradientButton
+import com.argos.netlite.ui.components.ArgosSegmentedControl
+import com.argos.netlite.ui.components.WifiGeoMapCanvas
+import com.argos.netlite.ui.components.WifiPolarRadarCanvas
 import com.argos.netlite.ui.theme.ArgosColors
 import com.argos.netlite.ui.theme.MonoFont
 import com.argos.netlite.viewmodel.ArgosViewModel
 import com.argos.netlite.viewmodel.ToolTab
+import java.util.Locale
 
 @Composable
 fun ToolsScreen(viewModel: ArgosViewModel) {
@@ -485,27 +503,157 @@ private fun TraceroutePanel(viewModel: ArgosViewModel) {
     }
 }
 
+private enum class WifiViewMode(val label: String) {
+    GEO_MAP("Mapa Geo"),
+    RADAR("Radar"),
+    CHANNELS("Canais")
+}
+
+private enum class WifiGeoFilter(val label: String) {
+    ALL("Todos"),
+    OPEN("Abertas"),
+    BAND_5G("5 GHz"),
+    ALERTS("Alertas")
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WifiAnalyzerPanel(viewModel: ArgosViewModel) {
+    val context = LocalContext.current
     val state by viewModel.wifiAnalyzerState.collectAsState()
+    val syncStatus by viewModel.syncCaseStatus.collectAsState()
+
+    var viewMode by remember { mutableStateOf(WifiViewMode.GEO_MAP) }
+    var geoFilter by remember { mutableStateOf(WifiGeoFilter.ALL) }
+    var selectedBssid by remember { mutableStateOf<String?>(null) }
+
+    val filteredPoints = remember(state.mappedPoints, geoFilter) {
+        state.mappedPoints.filter { pt ->
+            when (geoFilter) {
+                WifiGeoFilter.ALL -> true
+                WifiGeoFilter.OPEN -> pt.isOpen
+                WifiGeoFilter.BAND_5G -> pt.band.contains("5", ignoreCase = true) || pt.band.contains("6", ignoreCase = true)
+                WifiGeoFilter.ALERTS -> pt.isOpen || pt.isEvilTwinSuspect
+            }
+        }
+    }
+
+    val selectedGeoPoint: GeoWifiPoint? = remember(selectedBssid, state.mappedPoints) {
+        selectedBssid?.let { sel -> state.mappedPoints.firstOrNull { it.bssid.equals(sel, ignoreCase = true) } }
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Telemetria GPS & Métricas Bento
         item {
-            Button(
-                onClick = viewModel::scanWifiAnalyzer,
-                enabled = !state.isLoading,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = ArgosColors.AccentCyan, contentColor = Color(0xFF04101B))
-            ) {
-                Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (state.isLoading) "Analisando Espectro..." else "Escanear Canais Wi-Fi", fontWeight = FontWeight.Bold)
+            ArgosGlassCard(borderColor = ArgosColors.AccentCyan.copy(alpha = 0.55f)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.LocationOn, contentDescription = null, tint = ArgosColors.AccentCyan, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (state.currentLatitude != null && state.currentLongitude != null) {
+                                    String.format(
+                                        Locale.US,
+                                        "GPS %.5f, %.5f (±%.0fm)",
+                                        state.currentLatitude,
+                                        state.currentLongitude,
+                                        state.locationAccuracyMeters ?: 0f
+                                    )
+                                } else {
+                                    "GPS sem fix recente"
+                                },
+                                color = if (state.currentLatitude != null) ArgosColors.AccentEmerald else ArgosColors.AccentAmber,
+                                fontSize = 11.sp,
+                                fontFamily = MonoFont
+                            )
+                        }
+                        if (state.isContinuousMapping) {
+                            SmallBadge("AO VIVO 12s", ArgosColors.AccentEmerald)
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ArgosBentoMetric(
+                            label = "Ao Vivo",
+                            value = state.accessPoints.size.toString(),
+                            accent = ArgosColors.AccentCyan,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ArgosBentoMetric(
+                            label = "Mapeados",
+                            value = state.mappedPoints.size.toString(),
+                            accent = ArgosColors.AccentIndigo,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ArgosBentoMetric(
+                            label = "Abertas",
+                            value = state.mappedPoints.count { it.isOpen }.toString(),
+                            accent = if (state.mappedPoints.any { it.isOpen }) ArgosColors.AccentRose else ArgosColors.AccentEmerald,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            ArgosGradientButton(
+                                text = if (state.isLoading) "Escaneando..." else "Escanear Agora",
+                                icon = Icons.Rounded.Wifi,
+                                enabled = !state.isLoading,
+                                onClick = viewModel::scanWifiAnalyzer
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = viewModel::toggleContinuousWifiMapping,
+                            border = BorderStroke(
+                                1.dp,
+                                if (state.isContinuousMapping) ArgosColors.AccentRose else ArgosColors.AccentEmerald
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (state.isContinuousMapping) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = if (state.isContinuousMapping) ArgosColors.AccentRose else ArgosColors.AccentEmerald,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (state.isContinuousMapping) "Parar" else "Mapear",
+                                color = if (state.isContinuousMapping) ArgosColors.AccentRose else ArgosColors.AccentEmerald,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.evilTwinSsids.isNotEmpty()) {
+            item {
+                ArgosGlassCard(borderColor = ArgosColors.AccentRose.copy(alpha = 0.65f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Alerta Heurístico: Possível Evil Twin Detectado",
+                            color = ArgosColors.AccentRose,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            text = "SSIDs com perfis mistos (Aberta/WEP + WPA2/WPA3): ${state.evilTwinSsids.joinToString(", ")}",
+                            color = ArgosColors.TextPrimary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
             }
         }
 
@@ -515,16 +663,63 @@ private fun WifiAnalyzerPanel(viewModel: ArgosViewModel) {
             }
         }
 
-        if (state.accessPoints.isNotEmpty()) {
+        // Seletor de Modo: Mapa Geo / Radar / Canais
+        item {
+            ArgosSegmentedControl(
+                items = WifiViewMode.entries,
+                selected = viewMode,
+                labelOf = { it.label },
+                onSelect = { viewMode = it }
+            )
+        }
+
+        if (viewMode == WifiViewMode.GEO_MAP) {
             item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
-                    border = BorderStroke(1.dp, ArgosColors.BorderSubtle),
-                    shape = RoundedCornerShape(12.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WifiGeoFilter.entries.forEach { f ->
+                        val sel = f == geoFilter
+                        FilterChip(
+                            selected = sel,
+                            onClick = { geoFilter = f },
+                            label = { Text(f.label, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ArgosColors.AccentCyan.copy(alpha = 0.2f),
+                                selectedLabelColor = ArgosColors.AccentCyan,
+                                containerColor = ArgosColors.BgCard,
+                                labelColor = ArgosColors.TextSecondary
+                            )
+                        )
+                    }
+                }
+            }
+
+            item {
+                WifiGeoMapCanvas(
+                    points = filteredPoints,
+                    userLat = state.currentLatitude,
+                    userLon = state.currentLongitude,
+                    selectedBssid = selectedBssid,
+                    onSelectPoint = { pt -> selectedBssid = pt.bssid }
+                )
+            }
+        } else if (viewMode == WifiViewMode.RADAR) {
+            item {
+                WifiPolarRadarCanvas(
+                    accessPoints = state.accessPoints,
+                    evilTwinSsids = state.evilTwinSsids,
+                    selectedBssid = selectedBssid,
+                    onSelectAp = { ap -> selectedBssid = ap.bssid }
+                )
+            }
+        } else if (state.accessPoints.isNotEmpty()) {
+            item {
+                ArgosGlassCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(text = "Radar de Canais", fontWeight = FontWeight.Bold)
+                            Text(text = "Espectro de Canais", fontWeight = FontWeight.Bold)
                             Text(
                                 text = "${state.accessPoints.size} APs • ${state.openNetworksCount} aberta(s)",
                                 color = if (state.openNetworksCount > 0) ArgosColors.AccentRose else ArgosColors.TextSecondary,
@@ -553,20 +748,118 @@ private fun WifiAnalyzerPanel(viewModel: ArgosViewModel) {
                     }
                 }
             }
+        }
 
+        // Card do ponto selecionado no Mapa / Radar
+        selectedGeoPoint?.let { pt ->
+            item {
+                val distText = if (state.currentLatitude != null && state.currentLongitude != null && pt.latitude != null && pt.longitude != null) {
+                    val m = WifiAnalyzerEngine.haversineMeters(state.currentLatitude!!, state.currentLongitude!!, pt.latitude, pt.longitude)
+                    String.format(Locale.US, "%.1fm do ponto atual", m)
+                } else {
+                    String.format(Locale.US, "~%.1fm via RSSI", WifiAnalyzerEngine.estimateDistanceMeters(pt.rssiDbm, 2437))
+                }
+                ArgosGlassCard(borderColor = if (pt.isOpen || pt.isEvilTwinSuspect) ArgosColors.AccentRose.copy(alpha = 0.65f) else ArgosColors.AccentCyan.copy(alpha = 0.55f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(pt.ssid, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            SmallBadge("${pt.rssiDbm} dBm", ArgosColors.AccentCyan)
+                        }
+                        Text(
+                            text = "BSSID ${pt.bssid} • ${pt.vendor ?: "Fabricante N/D"} • Visto ${pt.seenCount}x",
+                            color = ArgosColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = MonoFont
+                        )
+                        Text(
+                            text = "${pt.band} CH ${pt.channel} • ${pt.securityType} • $distText",
+                            color = ArgosColors.TextPrimary,
+                            fontSize = 11.sp
+                        )
+                        if (pt.latitude != null && pt.longitude != null) {
+                            Text(
+                                text = String.format(Locale.US, "Coords: %.6f, %.6f", pt.latitude, pt.longitude),
+                                color = ArgosColors.AccentEmerald,
+                                fontSize = 11.sp,
+                                fontFamily = MonoFont
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Ações GeoJSON & Sync para o Servidor Argos
+        if (state.mappedPoints.isNotEmpty()) {
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val geoJson = viewModel.exportWifiGeoJson()
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/json"
+                                putExtra(Intent.EXTRA_SUBJECT, "Argos Wi-Fi GeoJSON (${state.mappedPoints.size} APs)")
+                                putExtra(Intent.EXTRA_TEXT, geoJson)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "Exportar Mapa Wi-Fi GeoJSON"))
+                        },
+                        border = BorderStroke(1.dp, ArgosColors.BorderDefault),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = ArgosColors.AccentCyan)
+                        Spacer(Modifier.width(4.dp))
+                        Text("GeoJSON", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::syncWifiMapToArgos,
+                        border = BorderStroke(1.dp, ArgosColors.AccentEmerald.copy(alpha = 0.6f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp), tint = ArgosColors.AccentEmerald)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Salvar Argos", fontSize = 12.sp, color = ArgosColors.AccentEmerald)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            selectedBssid = null
+                            viewModel.clearWifiGeoMap()
+                        },
+                        border = BorderStroke(1.dp, ArgosColors.AccentRose.copy(alpha = 0.5f))
+                    ) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Limpar mapa", modifier = Modifier.size(16.dp), tint = ArgosColors.AccentRose)
+                    }
+                }
+            }
+        }
+
+        syncStatus?.let { status ->
+            item {
+                Text(text = status, color = ArgosColors.AccentCyan, fontSize = 12.sp, fontFamily = MonoFont)
+            }
+        }
+
+        if (state.accessPoints.isNotEmpty()) {
             items(state.accessPoints, key = { "${it.bssid}_${it.frequencyMhz}" }) { ap ->
+                val isEvilTwin = state.evilTwinSsids.contains(ap.ssid)
+                val estMeters = WifiAnalyzerEngine.estimateDistanceMeters(ap.rssiDbm, ap.frequencyMhz)
                 Card(
                     colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
                     border = BorderStroke(
                         1.dp,
                         when {
+                            isEvilTwin || ap.isOpen -> ArgosColors.AccentRose.copy(alpha = 0.65f)
                             ap.isCurrentAp -> ArgosColors.AccentCyan.copy(alpha = 0.6f)
-                            ap.isOpen -> ArgosColors.AccentRose.copy(alpha = 0.55f)
                             else -> ArgosColors.BorderSubtle
                         }
                     ),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { selectedBssid = ap.bssid }
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(
@@ -589,9 +882,10 @@ private fun WifiAnalyzerPanel(viewModel: ArgosViewModel) {
                                 )
                                 if (ap.isCurrentAp) SmallBadge("CONECTADA", ArgosColors.AccentCyan)
                                 if (ap.isOpen) SmallBadge("ABERTA", ArgosColors.AccentRose)
+                                if (isEvilTwin) SmallBadge("EVIL TWIN?", ArgosColors.AccentRose)
                             }
                             Text(
-                                text = "${ap.rssiDbm} dBm (${ap.signalPercent}%)",
+                                text = String.format(Locale.US, "%d dBm (~%.0fm)", ap.rssiDbm, estMeters),
                                 color = if (ap.signalPercent >= 60) ArgosColors.AccentEmerald else ArgosColors.AccentAmber,
                                 fontSize = 11.sp,
                                 fontFamily = MonoFont

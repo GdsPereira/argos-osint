@@ -5,6 +5,9 @@ import com.argos.netlite.model.ArgosBackendStatus
 import com.argos.netlite.model.ConsolidatedAiReport
 import com.argos.netlite.model.DiscoveredHost
 import com.argos.netlite.model.ForensicsArtifactState
+import com.argos.netlite.model.GeoWifiPoint
+import com.argos.netlite.model.GraphEdge
+import com.argos.netlite.model.GraphNode
 import com.argos.netlite.model.InstagramHighlightItem
 import com.argos.netlite.model.InstagramMediaSlide
 import com.argos.netlite.model.InstagramReportSummary
@@ -12,9 +15,17 @@ import com.argos.netlite.model.InstagramScanState
 import com.argos.netlite.model.InstagramStoryItem
 import com.argos.netlite.model.InstagramTopPost
 import com.argos.netlite.model.MobileCaseDetail
+import com.argos.netlite.model.MobileCaseGraph
 import com.argos.netlite.model.MobileCaseItem
+import com.argos.netlite.model.MultiSearchAiAudit
+import com.argos.netlite.model.MultiSearchItem
+import com.argos.netlite.model.MultiSearchRunItem
+import com.argos.netlite.model.MultiSearchSummary
 import com.argos.netlite.model.OmniHunterState
+import com.argos.netlite.model.QuickOsintResult
+import com.argos.netlite.model.QuickOsintTool
 import com.argos.netlite.model.ScanSettings
+import com.argos.netlite.model.ServerApiKeyStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -27,6 +38,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Collections
+import java.util.Locale
 import java.util.UUID
 
 object ArgosBackendClient {
@@ -1110,5 +1122,563 @@ object ArgosBackendClient {
                 conn.disconnect()
             }
         }.getOrNull()
+    }
+
+    // ==========================================
+    // Grafo de Entidades Enxuto (/api/mobile/cases/{id}/graph)
+    // ==========================================
+
+    suspend fun fetchCaseGraph(
+        settings: ScanSettings,
+        caseId: String
+    ): Result<MobileCaseGraph> = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = executeTextRequest(
+                settings = settings,
+                method = "GET",
+                path = "/api/mobile/cases/${URLEncoder.encode(caseId, "UTF-8")}/graph"
+            )
+            val json = JSONObject(raw)
+            val nodesArr = json.optJSONArray("nodes") ?: JSONArray()
+            val edgesArr = json.optJSONArray("edges") ?: JSONArray()
+            val nodes = buildList {
+                for (i in 0 until nodesArr.length()) {
+                    val o = nodesArr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").trim()
+                    if (id.isBlank()) continue
+                    add(
+                        GraphNode(
+                            id = id,
+                            label = o.optString("label", id),
+                            type = o.optString("type", "entity"),
+                            risk = o.optString("risk", "LOW"),
+                            value = o.optString("value", id)
+                        )
+                    )
+                }
+            }
+            val edges = buildList {
+                for (i in 0 until edgesArr.length()) {
+                    val o = edgesArr.optJSONObject(i) ?: continue
+                    val src = o.optString("source").trim()
+                    val dst = o.optString("target").trim()
+                    if (src.isBlank() || dst.isBlank()) continue
+                    add(
+                        GraphEdge(
+                            source = src,
+                            target = dst,
+                            label = o.optString("label", "")
+                        )
+                    )
+                }
+            }
+            MobileCaseGraph(
+                caseId = json.optString("case_id", caseId),
+                target = json.optString("target", caseId),
+                totalNodes = json.optInt("total_nodes", nodes.size),
+                totalEdges = json.optInt("total_edges", edges.size),
+                nodes = nodes,
+                edges = edges
+            )
+        }
+    }
+
+    // ==========================================
+    // Multi-Rede 360° (/api/mobile/multi-search/*)
+    // ==========================================
+
+    private fun parseMultiSearchSummary(obj: JSONObject): MultiSearchSummary {
+        val countsObj = obj.optJSONObject("platform_counts") ?: JSONObject()
+        val counts = LinkedHashMap<String, Int>()
+        val keys = countsObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            counts[k] = countsObj.optInt(k, 0)
+        }
+        val itemsArr = obj.optJSONArray("top_items") ?: JSONArray()
+        val topItems = buildList {
+            for (i in 0 until itemsArr.length()) {
+                val it = itemsArr.optJSONObject(i) ?: continue
+                add(
+                    MultiSearchItem(
+                        platform = it.optString("platform", "web"),
+                        title = it.optString("title", ""),
+                        author = it.optString("author", ""),
+                        url = it.optString("url", ""),
+                        engagement = it.optInt("engagement", 0),
+                        publishedAt = it.optString("published_at", "")
+                    )
+                )
+            }
+        }
+        return MultiSearchSummary(
+            searchId = obj.optString("search_id", ""),
+            query = obj.optString("query", ""),
+            searchMode = obj.optString("search_mode", "topic"),
+            platforms = jsonStringList(obj.optJSONArray("platforms")),
+            totalItems = obj.optInt("total_items", topItems.size),
+            platformCounts = counts,
+            topItems = topItems
+        )
+    }
+
+    suspend fun runMultiSearchWithPolling(
+        settings: ScanSettings,
+        query: String,
+        searchMode: String,
+        platforms: List<String>,
+        onProgress: (String) -> Unit
+    ): Result<MultiSearchSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject().apply {
+                put("query", query.trim())
+                put("search_mode", searchMode)
+                put("platforms", JSONArray(platforms))
+                put("limit", 20)
+            }.toString()
+            val startJson = JSONObject(
+                executeTextRequest(
+                    settings = settings,
+                    method = "POST",
+                    path = "/api/mobile/multi-search",
+                    jsonBody = payload
+                )
+            )
+            val jobId = startJson.optString("job_id")
+            if (jobId.isBlank()) throw IllegalStateException("Servidor não retornou job_id Multi-Rede.")
+
+            repeat(55) { attempt ->
+                delay(1800L)
+                val poll = JSONObject(
+                    executeTextRequest(
+                        settings = settings,
+                        method = "GET",
+                        path = "/api/mobile/multi-search/jobs/${URLEncoder.encode(jobId, "UTF-8")}"
+                    )
+                )
+                val status = poll.optString("status", "running")
+                val progress = poll.optString("progress", "Consultando redes (${attempt + 1})...")
+                onProgress(progress)
+
+                if (status.equals("completed", ignoreCase = true)) {
+                    val sumObj = poll.optJSONObject("summary") ?: JSONObject()
+                    return@runCatching parseMultiSearchSummary(sumObj)
+                }
+                if (status.equals("failed", ignoreCase = true) || status.equals("cancelled", ignoreCase = true)) {
+                    throw IllegalStateException(poll.optString("error", "Job Multi-Rede falhou."))
+                }
+            }
+            throw IllegalStateException("Timeout aguardando busca Multi-Rede ($jobId).")
+        }
+    }
+
+    suspend fun fetchMultiSearchRuns(
+        settings: ScanSettings,
+        limit: Int = 15
+    ): Result<List<MultiSearchRunItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = executeTextRequest(
+                settings = settings,
+                method = "GET",
+                path = "/api/mobile/multi-search/runs?limit=$limit"
+            )
+            val arr = JSONObject(raw).optJSONArray("items") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        MultiSearchRunItem(
+                            id = o.optString("id"),
+                            query = o.optString("query"),
+                            searchMode = o.optString("search_mode", "topic"),
+                            platforms = jsonStringList(o.optJSONArray("platforms")),
+                            totalItems = o.optInt("total_items", 0),
+                            createdAt = o.optString("created_at").ifBlank { null }
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun fetchMultiSearchRunDetail(
+        settings: ScanSettings,
+        searchId: String
+    ): Result<MultiSearchSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = executeTextRequest(
+                settings = settings,
+                method = "GET",
+                path = "/api/mobile/multi-search/runs/${URLEncoder.encode(searchId, "UTF-8")}"
+            )
+            parseMultiSearchSummary(JSONObject(raw))
+        }
+    }
+
+    suspend fun requestMultiSearchAiAudit(
+        settings: ScanSettings,
+        searchId: String
+    ): Result<MultiSearchAiAudit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = executeTextRequest(
+                settings = settings,
+                method = "POST",
+                path = "/api/mobile/multi-search/runs/${URLEncoder.encode(searchId, "UTF-8")}/ai-audit",
+                jsonBody = "{}",
+                readTimeoutMs = 60_000
+            )
+            val obj = JSONObject(raw)
+            MultiSearchAiAudit(
+                searchId = obj.optString("search_id", searchId),
+                executiveSummary = obj.optString("executive_summary", ""),
+                keyInsights = jsonStringList(obj.optJSONArray("key_insights")),
+                contentIdeas = jsonStringList(obj.optJSONArray("content_ideas")),
+                provider = obj.optString("provider", ""),
+                model = obj.optString("model", "")
+            )
+        }
+    }
+
+    // ==========================================
+    // OSINT Lab (Ferramentas Rápidas & Chaves BYOK)
+    // ==========================================
+
+    suspend fun runQuickOsintTool(
+        settings: ScanSettings,
+        tool: QuickOsintTool,
+        input: String
+    ): Result<QuickOsintResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val clean = input.trim()
+            if (clean.isBlank()) throw IllegalArgumentException("Informe um alvo ou conteúdo para análise.")
+
+            when (tool) {
+                QuickOsintTool.BREACH -> {
+                    val body = JSONObject().apply {
+                        put("target", clean)
+                        put("entity_type", "auto")
+                    }.toString()
+                    val obj = JSONObject(executeTextRequest(settings, "POST", "/api/argos/breach-check", body, 45_000))
+                    val breaches = obj.optInt("breaches_found", obj.optInt("total_breaches", 0))
+                    val stealers = obj.optInt("stealers_found", obj.optInt("infostealers_count", 0))
+                    val risk = obj.optString("risk_level", if (breaches > 0 || stealers > 0) "HIGH" else "LOW").uppercase()
+                    val detailsArr = obj.optJSONArray("breach_details") ?: obj.optJSONArray("breaches") ?: JSONArray()
+                    val highlights = buildList {
+                        for (i in 0 until minOf(detailsArr.length(), 10)) {
+                            val d = detailsArr.opt(i)
+                            when (d) {
+                                is JSONObject -> {
+                                    val name = d.optString("name", d.optString("title", "Vazamento"))
+                                    val date = d.optString("date", d.optString("breach_date", ""))
+                                    add(listOfNotNull(name, date.ifBlank { null }).joinToString(" • "))
+                                }
+                                is String -> add(d)
+                            }
+                        }
+                    }
+                    QuickOsintResult(
+                        tool = tool,
+                        target = clean,
+                        title = "Auditoria de Vazamentos: $clean",
+                        riskLevel = risk,
+                        summaryLines = listOf(
+                            "Data Breaches detectados: $breaches",
+                            "Logs de Infostealers: $stealers",
+                            obj.optString("summary", "").take(220)
+                        ).filter { it.isNotBlank() },
+                        highlights = highlights,
+                        rawJsonPreview = obj.toString(2).take(1400)
+                    )
+                }
+
+                QuickOsintTool.PWNED_PASSWORD -> {
+                    val body = JSONObject().apply { put("password_or_sha1", clean) }.toString()
+                    val obj = JSONObject(executeTextRequest(settings, "POST", "/api/argos/pwned-password", body, 25_000))
+                    val pwned = obj.optBoolean("pwned", obj.optBoolean("compromised", false))
+                    val count = obj.optInt("count", obj.optInt("occurrences", 0))
+                    QuickOsintResult(
+                        tool = tool,
+                        target = "***",
+                        title = if (pwned) "Senha COMPROMETIDA ($count ocorrencias)" else "Senha não encontrada nos vazamentos",
+                        riskLevel = if (pwned) "CRITICAL" else "LOW",
+                        summaryLines = listOf(
+                            "Status HIBP k-Anonymity: ${if (pwned) "VAZADA" else "Limpa"}",
+                            "Ocorrências em dumps públicos: $count",
+                            "Prefixo SHA-1 consultado: ${obj.optString("hash_prefix", obj.optString("prefix", "-"))}"
+                        )
+                    )
+                }
+
+                QuickOsintTool.CNPJ -> {
+                    val body = JSONObject().apply { put("cnpj", clean) }.toString()
+                    val obj = JSONObject(executeTextRequest(settings, "POST", "/api/argos/corporate-br", body, 35_000))
+                    val razao = obj.optString("razao_social", obj.optString("nome", clean))
+                    val fantasia = obj.optString("nome_fantasia", "")
+                    val situacao = obj.optString("situacao_cadastral", obj.optString("situacao", ""))
+                    val qsaArr = obj.optJSONArray("qsa") ?: obj.optJSONArray("socios") ?: JSONArray()
+                    val socios = buildList {
+                        for (i in 0 until minOf(qsaArr.length(), 10)) {
+                            val s = qsaArr.optJSONObject(i) ?: continue
+                            val nome = s.optString("nome_socio", s.optString("nome", ""))
+                            val qual = s.optString("qualificacao_socio", s.optString("qualificacao", ""))
+                            if (nome.isNotBlank()) add(listOfNotNull(nome, qual.ifBlank { null }).joinToString(" — "))
+                        }
+                    }
+                    QuickOsintResult(
+                        tool = tool,
+                        target = clean,
+                        title = razao,
+                        riskLevel = if (situacao.contains("ATIVA", ignoreCase = true)) "LOW" else "MEDIUM",
+                        summaryLines = listOfNotNull(
+                            fantasia.takeIf { it.isNotBlank() }?.let { "Fantasia: $it" },
+                            situacao.takeIf { it.isNotBlank() }?.let { "Situação: $it" },
+                            obj.optString("cnae_fiscal_descricao").takeIf { it.isNotBlank() }?.let { "CNAE: $it" },
+                            obj.optString("municipio").takeIf { it.isNotBlank() }?.let { "Cidade/UF: $it/${obj.optString("uf")}" }
+                        ),
+                        highlights = socios,
+                        rawJsonPreview = obj.toString(2).take(1400)
+                    )
+                }
+
+                QuickOsintTool.DORK -> {
+                    val body = JSONObject().apply {
+                        put("query", clean)
+                        put("preset", "reputation")
+                        put("max_results", 15)
+                    }.toString()
+                    val obj = JSONObject(executeTextRequest(settings, "POST", "/api/argos/dork", body, 45_000))
+                    val resArr = obj.optJSONArray("results") ?: JSONArray()
+                    val lines = buildList {
+                        for (i in 0 until minOf(resArr.length(), 12)) {
+                            val r = resArr.optJSONObject(i) ?: continue
+                            val t = r.optString("title", r.optString("url", ""))
+                            val u = r.optString("url", r.optString("href", ""))
+                            add(listOfNotNull(t.take(90), u.ifBlank { null }).joinToString(" • "))
+                        }
+                    }
+                    QuickOsintResult(
+                        tool = tool,
+                        target = clean,
+                        title = "Dork Web: $clean (${resArr.length()} resultados)",
+                        riskLevel = if (resArr.length() > 5) "MEDIUM" else "LOW",
+                        summaryLines = listOf("Query utilizada: ${obj.optString("dork_used", clean)}"),
+                        highlights = lines
+                    )
+                }
+
+                QuickOsintTool.WAYBACK -> {
+                    val body = JSONObject().apply {
+                        put("url", clean)
+                        put("limit", 12)
+                    }.toString()
+                    val obj = JSONObject(executeTextRequest(settings, "POST", "/api/argos/archive-lookup", body, 35_000))
+                    val snaps = obj.optJSONArray("snapshots") ?: obj.optJSONArray("items") ?: JSONArray()
+                    val lines = buildList {
+                        for (i in 0 until minOf(snaps.length(), 12)) {
+                            val s = snaps.optJSONObject(i) ?: continue
+                            val ts = s.optString("timestamp", s.optString("date", ""))
+                            val status = s.optString("statuscode", s.optString("status", ""))
+                            val archUrl = s.optString("archive_url", s.optString("url", ""))
+                            add(listOfNotNull(ts, status.ifBlank { null }, archUrl.take(90)).joinToString(" • "))
+                        }
+                    }
+                    QuickOsintResult(
+                        tool = tool,
+                        target = clean,
+                        title = "Wayback CDX: ${snaps.length()} capturas",
+                        riskLevel = "LOW",
+                        summaryLines = listOf("URL analisada: $clean", "Snapshots recuperados: ${snaps.length()}"),
+                        highlights = lines
+                    )
+                }
+
+                QuickOsintTool.BULK_IOC -> {
+                    val body = JSONObject().apply {
+                        put("raw_text", clean)
+                        put("source_label", "Argos Mobile Lab")
+                        put("auto_save", false)
+                    }.toString()
+                    val obj = JSONObject(executeTextRequest(settings, "POST", "/api/argos/forensics/bulk", body, 30_000))
+                    val summary = obj.optJSONObject("summary") ?: obj.optJSONObject("counts") ?: JSONObject()
+                    val summaryLines = buildList {
+                        val keys = summary.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            add("$k: ${summary.opt(k)}")
+                        }
+                    }
+                    val graphNodes = obj.optJSONObject("entity_graph")?.optJSONArray("nodes") ?: JSONArray()
+                    val highlights = buildList {
+                        for (i in 0 until minOf(graphNodes.length(), 15)) {
+                            val n = graphNodes.optJSONObject(i) ?: continue
+                            add("[${n.optString("type", "ioc").uppercase()}] ${n.optString("label")}")
+                        }
+                    }
+                    QuickOsintResult(
+                        tool = tool,
+                        target = "${clean.length} chars",
+                        title = "Extrator de IOCs (${highlights.size} entidades)",
+                        riskLevel = if (highlights.size >= 5) "MEDIUM" else "LOW",
+                        summaryLines = summaryLines.ifEmpty { listOf("Processamento de texto bruto concluído.") },
+                        highlights = highlights
+                    )
+                }
+
+                QuickOsintTool.BYOK_KEYS -> {
+                    QuickOsintResult(
+                        tool = tool,
+                        target = "Vault",
+                        title = "Chaves BYOK do Servidor",
+                        summaryLines = listOf("Use o painel de chaves abaixo para consultar ou atualizar tokens.")
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun fetchServerKeys(settings: ScanSettings): Result<List<ServerApiKeyStatus>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val obj = JSONObject(executeTextRequest(settings, "GET", "/api/argos/keys"))
+            val arr = obj.optJSONArray("keys") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val k = arr.optJSONObject(i) ?: continue
+                    val id = k.optString("key_id").trim()
+                    if (id.isBlank()) continue
+                    add(
+                        ServerApiKeyStatus(
+                            keyName = id,
+                            configured = k.optBoolean("configured", false),
+                            maskedValue = k.optString("masked_preview", "")
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun saveServerKey(
+        settings: ScanSettings,
+        keyName: String,
+        value: String
+    ): Result<List<ServerApiKeyStatus>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("keys", JSONObject().apply { put(keyName.trim(), value.trim()) })
+            }.toString()
+            val obj = JSONObject(executeTextRequest(settings, "POST", "/api/argos/keys", body))
+            val arr = obj.optJSONArray("keys") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val k = arr.optJSONObject(i) ?: continue
+                    val id = k.optString("key_id").trim()
+                    if (id.isBlank()) continue
+                    add(
+                        ServerApiKeyStatus(
+                            keyName = id,
+                            configured = k.optBoolean("configured", false),
+                            maskedValue = k.optString("masked_preview", "")
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun saveWifiMapCase(
+        settings: ScanSettings,
+        points: List<GeoWifiPoint>,
+        currentLat: Double?,
+        currentLon: Double?
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val openCount = points.count { it.isOpen }
+            val evilCount = points.count { it.isEvilTwinSuspect }
+            val targetLabel = if (currentLat != null && currentLon != null) {
+                String.format(Locale.US, "wifi-map-%.4f,%.4f", currentLat, currentLon)
+            } else {
+                "wifi-map-local"
+            }
+            val nodesArr = JSONArray()
+            val edgesArr = JSONArray()
+            val findingsArr = JSONArray()
+
+            nodesArr.put(JSONObject().apply {
+                put("id", "root_wifi_scan")
+                put("label", "Mapa Wi-Fi (${points.size} APs)")
+                put("type", "wifi_radar")
+                put("risk", if (evilCount > 0 || openCount > 0) "HIGH" else "LOW")
+            })
+
+            points.take(35).forEach { pt ->
+                val nodeId = "bssid_${pt.bssid}"
+                nodesArr.put(JSONObject().apply {
+                    put("id", nodeId)
+                    put("label", "${pt.ssid} (${pt.rssiDbm} dBm)")
+                    put("type", if (pt.isOpen || pt.isEvilTwinSuspect) "alert" else "wifi_ap")
+                    put("risk", if (pt.isEvilTwinSuspect) "CRITICAL" else if (pt.isOpen) "HIGH" else "LOW")
+                    put("value", pt.bssid)
+                })
+                edgesArr.put(JSONObject().apply {
+                    put("source", "root_wifi_scan")
+                    put("target", nodeId)
+                    put("label", "${pt.band} CH${pt.channel}")
+                })
+                if (pt.isOpen || pt.isEvilTwinSuspect) {
+                    findingsArr.put(JSONObject().apply {
+                        put("title", if (pt.isEvilTwinSuspect) "Suspeita Evil Twin: ${pt.ssid}" else "Rede Aberta: ${pt.ssid}")
+                        put("detail", "BSSID ${pt.bssid} • ${pt.securityType} • ${pt.rssiDbm} dBm • Lat ${pt.latitude ?: "-"}, Lon ${pt.longitude ?: "-"}")
+                    })
+                }
+            }
+
+            val caseData = JSONObject().apply {
+                put("target", targetLabel)
+                put("entity_type", "wifi_wardrive")
+                put("title", "Mapa Wi-Fi Geolocalizado (${points.size} APs)")
+                put("summary", JSONObject().apply {
+                    put("total_aps", points.size)
+                    put("open_networks", openCount)
+                    put("evil_twin_suspects", evilCount)
+                    put("gps_lat", currentLat ?: JSONObject.NULL)
+                    put("gps_lon", currentLon ?: JSONObject.NULL)
+                })
+                put("findings", findingsArr)
+                put("entity_graph", JSONObject().apply {
+                    put("total_nodes", nodesArr.length())
+                    put("total_edges", edgesArr.length())
+                    put("nodes", nodesArr)
+                    put("edges", edgesArr)
+                })
+                put("wifi_points", JSONArray().apply {
+                    points.take(150).forEach { pt ->
+                        put(JSONObject().apply {
+                            put("ssid", pt.ssid)
+                            put("bssid", pt.bssid)
+                            put("rssi_dbm", pt.rssiDbm)
+                            put("channel", pt.channel)
+                            put("band", pt.band)
+                            put("security", pt.securityType)
+                            put("is_open", pt.isOpen)
+                            put("evil_twin_suspect", pt.isEvilTwinSuspect)
+                            put("vendor", pt.vendor ?: "")
+                            put("latitude", pt.latitude ?: JSONObject.NULL)
+                            put("longitude", pt.longitude ?: JSONObject.NULL)
+                        })
+                    }
+                })
+            }
+
+            val payload = JSONObject().apply {
+                put("title", "Mapa Wi-Fi Geo (${points.size} APs • $openCount abertas)")
+                put("analyst_notes", "Captura de espectro e geolocalização Wi-Fi enviada pelo Argos Mobile.")
+                put("pivots_trail", JSONArray(listOf(targetLabel)))
+                put("case_data", caseData)
+            }.toString()
+
+            val resp = JSONObject(executeTextRequest(settings, "POST", "/api/osint/cases", payload))
+            val cid = resp.optString("id", resp.optString("case_id", ""))
+            "Mapa Wi-Fi salvo no Argos (Caso $cid • ${points.size} APs)"
+        }
     }
 }

@@ -46,6 +46,15 @@ class MobileInstagramChatRequest(BaseModel):
     history: list[dict[str, str]] = Field(default_factory=list)
 
 
+class MobileMultiSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1)
+    search_mode: Literal["topic", "profile"] = "topic"
+    platforms: list[str] = Field(
+        default_factory=lambda: ["youtube", "reddit", "tiktok", "twitter", "threads", "instagram", "web"]
+    )
+    limit: int = Field(20, ge=1, le=50)
+
+
 # ==========================================
 # Helpers de Projeção Enxuta (Zero Bloat)
 # ==========================================
@@ -702,4 +711,308 @@ async def mobile_instagram_ai_chat(report_id: str, req: MobileInstagramChatReque
         "reply": res.get("reply") or "",
         "provider": meta.get("provider") or "",
         "model": meta.get("model") or "",
+    }
+
+
+# ==========================================
+# Endpoints de Grafo Enxuto & Multi-Rede 360°
+# ==========================================
+
+def _infer_node_risk(node: dict[str, Any]) -> str:
+    raw_risk = str(node.get("risk") or (node.get("metadata") or {}).get("risk") or "").upper()
+    if raw_risk in ("LOW", "MEDIUM", "HIGH", "CRITICAL"):
+        return raw_risk
+    ntype = str(node.get("type") or "").lower()
+    cat = str(node.get("category") or "").lower()
+    if any(k in ntype or k in cat for k in ("breach", "stealer", "leak", "vuln", "alert")):
+        return "HIGH"
+    if any(k in ntype or k in cat for k in ("email", "phone", "port", "subdomain")):
+        return "MEDIUM"
+    return "LOW"
+
+
+def _project_case_graph(case_id: str, case_data: dict[str, Any]) -> dict[str, Any]:
+    """Projeta grafo de entidades enxuto (máx 40 nós / 60 arestas) para Canvas móvel."""
+    target = str(case_data.get("target") or case_data.get("query") or case_data.get("root_query") or case_id)
+    graph = case_data.get("entity_graph") or case_data.get("graph") or {}
+    raw_nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    raw_edges = (graph.get("edges") or graph.get("links")) if isinstance(graph, dict) else None
+
+    if not raw_nodes:
+        try:
+            from collectors.osint_collector import OsintCollector
+
+            rebuilt = OsintCollector.build_entity_graph(case_data)
+            if isinstance(rebuilt, dict):
+                raw_nodes = rebuilt.get("nodes") or []
+                raw_edges = rebuilt.get("edges") or rebuilt.get("links") or []
+        except Exception as exc:
+            logger.debug(f"Falha ao reconstruir grafo para {case_id}: {exc}")
+            raw_nodes = []
+            raw_edges = []
+
+    projected_nodes: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for n in (raw_nodes or [])[:40]:
+        if not isinstance(n, dict):
+            continue
+        nid = str(n.get("id") or n.get("label") or "").strip()
+        if not nid or nid in seen_ids:
+            continue
+        seen_ids.add(nid)
+        meta = n.get("metadata") if isinstance(n.get("metadata"), dict) else {}
+        val = str(n.get("value") or meta.get("value") or n.get("label") or nid)
+        projected_nodes.append({
+            "id": nid,
+            "label": str(n.get("label") or nid)[:48],
+            "type": str(n.get("type") or n.get("category") or "entity").lower(),
+            "risk": _infer_node_risk(n),
+            "value": val[:120],
+        })
+
+    projected_edges: list[dict[str, Any]] = []
+    for e in (raw_edges or []):
+        if len(projected_edges) >= 60:
+            break
+        if not isinstance(e, dict):
+            continue
+        src = str(e.get("source") or e.get("from") or "").strip()
+        dst = str(e.get("target") or e.get("to") or "").strip()
+        if src in seen_ids and dst in seen_ids and src != dst:
+            projected_edges.append({
+                "source": src,
+                "target": dst,
+                "label": str(e.get("label") or e.get("relation") or "")[:36],
+            })
+
+    total_nodes = int((graph.get("total_nodes") if isinstance(graph, dict) else None) or len(projected_nodes))
+    total_edges = int((graph.get("total_edges") if isinstance(graph, dict) else None) or len(projected_edges))
+    return {
+        "case_id": case_id,
+        "target": target,
+        "total_nodes": total_nodes,
+        "total_edges": total_edges,
+        "nodes": projected_nodes,
+        "edges": projected_edges,
+    }
+
+
+def _project_multi_search_result(run_data: dict[str, Any]) -> dict[str, Any]:
+    """Projeta resultado de busca multiplataforma em JSON compacto para mobile."""
+    search_id = str(run_data.get("db_id") or run_data.get("id") or "")
+    platforms = list(run_data.get("platforms_requested") or run_data.get("platforms") or [])
+    raw_posts = run_data.get("posts") or run_data.get("items") or []
+
+    platform_counts: dict[str, int] = {}
+    summaries = run_data.get("platform_summaries")
+    if isinstance(summaries, dict):
+        for plat, val in summaries.items():
+            if isinstance(val, dict):
+                platform_counts[str(plat)] = int(val.get("count") or val.get("items_count") or val.get("total") or 0)
+            elif isinstance(val, int):
+                platform_counts[str(plat)] = val
+
+    if not platform_counts and isinstance(raw_posts, list):
+        for p in raw_posts:
+            if isinstance(p, dict):
+                plat = str(p.get("platform") or "web")
+                platform_counts[plat] = platform_counts.get(plat, 0) + 1
+
+    top_items: list[dict[str, Any]] = []
+    for p in (raw_posts or [])[:15]:
+        if not isinstance(p, dict):
+            continue
+        likes = int(p.get("likes") or 0)
+        comments = int(p.get("comments_count") or p.get("comments") or 0)
+        views = int(p.get("views") or 0)
+        engagement = views if views > 0 else (likes + comments)
+        title = str(p.get("title") or p.get("content") or p.get("text") or "").strip()
+        top_items.append({
+            "platform": str(p.get("platform") or "web"),
+            "title": title[:160],
+            "author": str(p.get("author_username") or p.get("author") or "")[:64],
+            "url": str(p.get("url") or p.get("post_url") or ""),
+            "engagement": engagement,
+            "published_at": str(p.get("published_at") or p.get("timestamp") or ""),
+        })
+
+    return {
+        "search_id": search_id,
+        "query": str(run_data.get("query") or ""),
+        "search_mode": str(run_data.get("search_mode") or "topic"),
+        "platforms": platforms,
+        "total_items": int(run_data.get("total_items") or len(raw_posts)),
+        "platform_counts": platform_counts,
+        "top_items": top_items,
+    }
+
+
+@router.get("/cases/{case_id}/graph")
+async def mobile_get_case_graph(case_id: str) -> dict[str, Any]:
+    """Retorna projeção enxuta de grafo (nós e arestas) para visualização nativa no app."""
+    case_data = await repository.get_osint_case_by_id(case_id)
+    if not case_data:
+        raise HTTPException(status_code=404, detail="Caso de investigação não encontrado.")
+    return _project_case_graph(case_id, case_data)
+
+
+@router.post("/multi-search", status_code=202)
+async def mobile_multi_search(req: MobileMultiSearchRequest) -> dict[str, Any]:
+    """Dispara busca transmídia multiplataforma assíncrona no servidor e retorna job_id."""
+    import asyncio
+    import main as app_main
+
+    clean_query = req.query.strip()
+    if not clean_query:
+        raise HTTPException(status_code=400, detail="Termo de busca ou perfil não informado.")
+    clean_platforms = [p.strip().lower() for p in req.platforms if p.strip()]
+    if not clean_platforms:
+        raise HTTPException(status_code=400, detail="Selecione pelo menos uma plataforma.")
+
+    full_req = app_main.MultiSearchRequest(
+        search_mode=req.search_mode,
+        query=clean_query,
+        platforms=clean_platforms,
+        limit=req.limit,
+    )
+    job = await app_main.job_manager.create_job(full_req.model_dump())
+    task = asyncio.create_task(app_main._run_multi_search_background(job.id, full_req))
+    app_main._background_tasks.add(task)
+    task.add_done_callback(app_main._background_tasks.discard)
+
+    return {
+        "job_id": job.id,
+        "status": "pending",
+        "query": clean_query,
+        "search_mode": req.search_mode,
+        "platforms": clean_platforms,
+    }
+
+
+@router.get("/multi-search/jobs/{job_id}")
+async def mobile_multi_search_job_status(job_id: str) -> dict[str, Any]:
+    """Polling enxuto do job de busca multiplataforma."""
+    import main as app_main
+
+    job = await app_main.job_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job Multi-Rede não encontrado.")
+
+    status_val = job.status.value
+    if status_val == "completed":
+        result = job.result or {}
+        return {
+            "job_id": job.id,
+            "status": "completed",
+            "progress": job.progress,
+            "summary": _project_multi_search_result(result),
+        }
+
+    if status_val in ("failed", "cancelled"):
+        return {
+            "job_id": job.id,
+            "status": status_val,
+            "progress": job.progress,
+            "error": job.error or "Job Multi-Rede não concluído.",
+        }
+
+    return {
+        "job_id": job.id,
+        "status": status_val,
+        "progress": job.progress,
+    }
+
+
+@router.get("/multi-search/runs")
+async def mobile_list_multi_search_runs(
+    limit: int = Query(15, ge=1, le=50),
+) -> dict[str, Any]:
+    """Lista histórico enxuto de buscas multiplataforma persistidas no servidor."""
+    rows = await repository.list_search_runs(limit=limit)
+    items = [
+        {
+            "id": str(r.get("id") or ""),
+            "query": str(r.get("query") or ""),
+            "search_mode": str(r.get("search_mode") or "topic"),
+            "platforms": list(r.get("platforms") or []),
+            "total_items": int(r.get("total_items") or 0),
+            "created_at": r.get("created_at"),
+        }
+        for r in rows
+    ]
+    return {"items": items, "count": len(items)}
+
+
+@router.get("/multi-search/runs/{search_id}")
+async def mobile_get_multi_search_run(search_id: str) -> dict[str, Any]:
+    """Retorna projeção enxuta de uma busca multiplataforma salva pelo ID."""
+    run = await repository.get_search_run_by_id(search_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Busca multiplataforma não encontrada.")
+    return _project_multi_search_result(run)
+
+
+@router.post("/multi-search/runs/{search_id}/ai-audit")
+async def mobile_multi_search_ai_audit(search_id: str) -> dict[str, Any]:
+    """Executa auditoria 360° por IA a partir de um search_id salvo no servidor (com fallback heurístico)."""
+    run = await repository.get_search_run_by_id(search_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Busca multiplataforma não encontrada.")
+
+    query = str(run.get("query") or search_id)
+    projected = _project_multi_search_result(run)
+
+    try:
+        audit = await ai_service.generate_omnichannel_audit(search_data=run)
+        report = audit.get("report") if isinstance(audit.get("report"), dict) else {}
+        meta = audit.get("meta") if isinstance(audit.get("meta"), dict) else {}
+        executive_summary = str(report.get("executive_summary") or "").strip()
+        key_insights = [str(x) for x in (report.get("strategic_recommendations") or [])[:6]]
+        content_ideas: list[str] = []
+        for idea in (report.get("content_repurpose_ideas") or [])[:5]:
+            if isinstance(idea, dict):
+                src = idea.get("source_platform") or ""
+                dst = idea.get("target_platform") or ""
+                concept = idea.get("concept") or idea.get("hook_3s") or ""
+                if concept:
+                    content_ideas.append(f"{src} -> {dst}: {concept}".strip(" :>"))
+            elif isinstance(idea, str):
+                content_ideas.append(idea)
+        provider = str(meta.get("provider") or "")
+        model = str(meta.get("model") or "")
+        try:
+            await repository.save_omnichannel_report(
+                search_run_id=search_id,
+                query=query,
+                provider=provider,
+                model=model,
+                executive_summary=executive_summary,
+                report_data=report,
+            )
+        except Exception as db_err:
+            logger.warning(f"Aviso ao persistir auditoria omnichannel mobile: {db_err}")
+    except Exception as exc:
+        logger.info(f"Fallback determinístico na auditoria multi-rede ({search_id}): {exc}")
+        plat_summary = ", ".join(f"{k}: {v}" for k, v in projected["platform_counts"].items()) or "sem contagem"
+        executive_summary = (
+            f"Auditoria automática para '{query}' ({projected['search_mode']}): "
+            f"{projected['total_items']} registros agregados ({plat_summary})."
+        )
+        key_insights = [
+            f"Total de itens coletados: {projected['total_items']}",
+            f"Redes com sinal: {', '.join(projected['platform_counts'].keys()) or 'nenhuma'}",
+        ]
+        content_ideas = [
+            f"Cruzar menções de {query} com os casos OSINT ativos para identificar perfis-ponte."
+        ]
+        provider = "argos-heuristic"
+        model = "deterministic-v1"
+
+    return {
+        "search_id": search_id,
+        "executive_summary": executive_summary,
+        "key_insights": key_insights,
+        "content_ideas": content_ideas,
+        "provider": provider,
+        "model": model,
     }
