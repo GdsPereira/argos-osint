@@ -2,6 +2,8 @@ package com.argos.netlite.ui.components
 
 import android.annotation.SuppressLint
 import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Point
 import android.view.MotionEvent
@@ -46,7 +48,7 @@ import com.argos.netlite.model.GeoWifiPoint
 import com.argos.netlite.ui.theme.ArgosColors
 import com.argos.netlite.ui.theme.MonoFont
 import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.tilesource.XYTileSource
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
@@ -55,19 +57,18 @@ import org.osmdroid.views.overlay.Polyline
 import java.io.File
 import kotlin.math.hypot
 
-private val CARTO_DARK_MATTER = XYTileSource(
-    "CartoDarkMatter",
-    3,
-    18,
-    256,
-    ".png",
-    arrayOf(
-        "https://a.basemaps.cartocdn.com/dark_all/",
-        "https://b.basemaps.cartocdn.com/dark_all/",
-        "https://c.basemaps.cartocdn.com/dark_all/"
-    ),
-    "© OpenStreetMap • © CARTO"
-)
+/** Filtro GPU leve para transformar tiles 100% open-source do OpenStreetMap em Dark Mode Argos. */
+private fun buildArgosDarkTileFilter(): ColorMatrixColorFilter {
+    val invertAndTint = ColorMatrix(
+        floatArrayOf(
+            -0.88f, 0f, 0f, 0f, 232f,
+            0f, -0.88f, 0f, 0f, 236f,
+            0f, 0f, -0.82f, 0f, 245f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+    return ColorMatrixColorFilter(invertAndTint)
+}
 
 private data class CachedWifiPin(
     val point: GeoWifiPoint,
@@ -227,7 +228,7 @@ fun WifiOsmMapView(
     // Cache leve: máximo 25 MB em disco, 12 tiles em RAM, 2 threads de download
     remember(context) {
         val cfg = Configuration.getInstance()
-        cfg.userAgentValue = "Argos-Android/2.1.0"
+        cfg.userAgentValue = "ArgosNetLite/2.1.0 (https://argos-api.gabesp.com.br)"
         cfg.tileFileSystemCacheMaxBytes = 25L * 1024L * 1024L
         cfg.tileFileSystemCacheTrimBytes = 15L * 1024L * 1024L
         cfg.cacheMapTileCount = 12
@@ -236,6 +237,8 @@ fun WifiOsmMapView(
         val tileDir = File(baseDir, "tiles")
         baseDir.mkdirs()
         tileDir.mkdirs()
+        // Limpa cache antigo do Carto se existir
+        runCatching { File(tileDir, "CartoDarkMatter").deleteRecursively() }
         cfg.osmdroidBasePath = baseDir
         cfg.osmdroidTileCache = tileDir
         true
@@ -259,7 +262,8 @@ fun WifiOsmMapView(
 
     val mapView = remember {
         MapView(context).apply {
-            setTileSource(CARTO_DARK_MATTER)
+            setTileSource(TileSourceFactory.MAPNIK)
+            overlayManager.tilesOverlay.setColorFilter(buildArgosDarkTileFilter())
             setMultiTouchControls(true)
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
             isTilesScaledToDpi = false // Reduz uso de RAM/GPU mantendo tiles nítidos e leves
