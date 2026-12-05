@@ -1,5 +1,6 @@
 package com.argos.netlite.ui.components
 
+import android.annotation.SuppressLint
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Point
@@ -47,6 +48,7 @@ import com.argos.netlite.ui.theme.MonoFont
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Overlay
 import org.osmdroid.views.overlay.Polyline
@@ -56,7 +58,7 @@ import kotlin.math.hypot
 private val CARTO_DARK_MATTER = XYTileSource(
     "CartoDarkMatter",
     3,
-    19,
+    18,
     256,
     ".png",
     arrayOf(
@@ -67,17 +69,23 @@ private val CARTO_DARK_MATTER = XYTileSource(
     "© OpenStreetMap • © CARTO"
 )
 
+private data class CachedWifiPin(
+    val point: GeoWifiPoint,
+    val geoPoint: GeoPoint,
+    val colorArgb: Int
+)
+
 /**
- * Overlay leve que desenha todos os APs Wi-Fi e a posição do usuário diretamente no Canvas do MapView
- * sem depender de MarkerInfoWindow/MapViewRepository (evita NPEs de ciclo de vida no Compose e garante 60fps).
+ * Overlay ultra-leve com zero alocações no draw() e viewport culling:
+ * desenha apenas os APs visíveis na tela e a posição do usuário direto no Canvas do MapView.
  */
 private class WifiPointsOverlay(
-    private var points: List<GeoWifiPoint>,
-    private var userLat: Double?,
-    private var userLon: Double?,
-    private var selectedBssid: String?,
     private val onSelect: (GeoWifiPoint) -> Unit
 ) : Overlay() {
+
+    private var cachedPins: List<CachedWifiPin> = emptyList()
+    private var userGeo: GeoPoint? = null
+    private var selectedBssid: String? = null
 
     private val reusePoint = Point()
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -85,7 +93,7 @@ private class WifiPointsOverlay(
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 3.5f
+        strokeWidth = 3.2f
     }
 
     fun updateData(
@@ -94,60 +102,73 @@ private class WifiPointsOverlay(
         userLon: Double?,
         selectedBssid: String?
     ) {
-        this.points = points
-        this.userLat = userLat
-        this.userLon = userLon
+        val rose = ArgosColors.AccentRose.toArgb()
+        val amber = ArgosColors.AccentAmber.toArgb()
+        val emerald = ArgosColors.AccentEmerald.toArgb()
+
+        // Limita a 250 pontos mais recentes no mapa para manter 60fps constantes mesmo em wardriving longo
+        cachedPins = points.asSequence()
+            .filter { it.latitude != null && it.longitude != null }
+            .take(250)
+            .map { pt ->
+                val color = when {
+                    pt.isEvilTwinSuspect || (pt.auditRiskScore ?: 0) >= 60 -> rose
+                    pt.isOpen || pt.securityType.contains("WEP", ignoreCase = true) -> rose
+                    pt.securityType == "WPA" -> amber
+                    else -> emerald
+                }
+                CachedWifiPin(pt, GeoPoint(pt.latitude!!, pt.longitude!!), color)
+            }
+            .toList()
+
+        userGeo = if (userLat != null && userLon != null) GeoPoint(userLat, userLon) else null
         this.selectedBssid = selectedBssid
     }
 
     override fun draw(canvas: Canvas, mapView: MapView, shadow: Boolean) {
         if (shadow) return
         val proj = mapView.projection ?: return
+        val maxW = canvas.width + 36f
+        val maxH = canvas.height + 36f
+        val sel = selectedBssid
 
-        points.forEach { pt ->
-            val lat = pt.latitude ?: return@forEach
-            val lon = pt.longitude ?: return@forEach
-            proj.toPixels(GeoPoint(lat, lon), reusePoint)
+        for (i in cachedPins.indices) {
+            val pin = cachedPins[i]
+            proj.toPixels(pin.geoPoint, reusePoint)
             val cx = reusePoint.x.toFloat()
             val cy = reusePoint.y.toFloat()
 
-            val isSelected = selectedBssid != null && selectedBssid.equals(pt.bssid, ignoreCase = true)
-            val colorArgb = when {
-                pt.isEvilTwinSuspect || (pt.auditRiskScore ?: 0) >= 60 -> ArgosColors.AccentRose.toArgb()
-                pt.isOpen || pt.securityType.contains("WEP", ignoreCase = true) -> ArgosColors.AccentRose.toArgb()
-                pt.securityType == "WPA" -> ArgosColors.AccentAmber.toArgb()
-                else -> ArgosColors.AccentEmerald.toArgb()
-            }
+            // Viewport culling: ignora pins fora da área visível
+            if (cx < -36f || cx > maxW || cy < -36f || cy > maxH) continue
 
-            haloPaint.color = colorArgb
-            haloPaint.alpha = if (isSelected) 95 else 55
-            canvas.drawCircle(cx, cy, if (isSelected) 22f else 15f, haloPaint)
+            val isSelected = sel != null && sel.equals(pin.point.bssid, ignoreCase = true)
+            haloPaint.color = pin.colorArgb
+            haloPaint.alpha = if (isSelected) 90 else 50
+            canvas.drawCircle(cx, cy, if (isSelected) 20f else 14f, haloPaint)
 
-            corePaint.color = colorArgb
+            corePaint.color = pin.colorArgb
             corePaint.alpha = 255
-            canvas.drawCircle(cx, cy, if (isSelected) 11f else 8f, corePaint)
+            canvas.drawCircle(cx, cy, if (isSelected) 10f else 7.5f, corePaint)
 
             if (isSelected) {
-                canvas.drawCircle(cx, cy, 12.5f, strokePaint)
+                canvas.drawCircle(cx, cy, 11.5f, strokePaint)
             }
         }
 
-        val uLat = userLat
-        val uLon = userLon
-        if (uLat != null && uLon != null) {
-            proj.toPixels(GeoPoint(uLat, uLon), reusePoint)
-            val ux = reusePoint.x.toFloat()
-            val uy = reusePoint.y.toFloat()
+        val uGeo = userGeo ?: return
+        proj.toPixels(uGeo, reusePoint)
+        val ux = reusePoint.x.toFloat()
+        val uy = reusePoint.y.toFloat()
+        if (ux in -36f..maxW && uy in -36f..maxH) {
             val cyanArgb = ArgosColors.AccentCyan.toArgb()
-
             haloPaint.color = cyanArgb
-            haloPaint.alpha = 80
-            canvas.drawCircle(ux, uy, 24f, haloPaint)
+            haloPaint.alpha = 75
+            canvas.drawCircle(ux, uy, 22f, haloPaint)
 
             corePaint.color = cyanArgb
             corePaint.alpha = 255
-            canvas.drawCircle(ux, uy, 10f, corePaint)
-            canvas.drawCircle(ux, uy, 11.5f, strokePaint)
+            canvas.drawCircle(ux, uy, 9.5f, corePaint)
+            canvas.drawCircle(ux, uy, 11f, strokePaint)
         }
     }
 
@@ -158,18 +179,17 @@ private class WifiPointsOverlay(
         var closest: GeoWifiPoint? = null
         var minDist = 48f
 
-        points.forEach { pt ->
-            val lat = pt.latitude ?: return@forEach
-            val lon = pt.longitude ?: return@forEach
-            proj.toPixels(GeoPoint(lat, lon), reusePoint)
+        for (i in cachedPins.indices) {
+            val pin = cachedPins[i]
+            proj.toPixels(pin.geoPoint, reusePoint)
             val d = hypot(tapX - reusePoint.x.toFloat(), tapY - reusePoint.y.toFloat())
             if (d < minDist) {
                 minDist = d
-                closest = pt
+                closest = pin.point
             }
         }
         return if (closest != null) {
-            onSelect(closest!!)
+            onSelect(closest)
             true
         } else {
             false
@@ -177,6 +197,15 @@ private class WifiPointsOverlay(
     }
 }
 
+private class MapSyncState {
+    var pointsRef: List<GeoWifiPoint>? = null
+    var routeCount: Int = -1
+    var selectedBssid: String? = null
+    var lastUserLat: Double? = null
+    var lastUserLon: Double? = null
+}
+
+@SuppressLint("ClickableViewAccessibility")
 @Composable
 fun WifiOsmMapView(
     points: List<GeoWifiPoint>,
@@ -193,11 +222,16 @@ fun WifiOsmMapView(
 
     var hasCenteredOnce by remember { mutableStateOf(false) }
     var followUser by remember { mutableStateOf(true) }
+    val syncState = remember { MapSyncState() }
 
-    // Inicializa osmdroid com cache interno do app
+    // Cache leve: máximo 25 MB em disco, 12 tiles em RAM, 2 threads de download
     remember(context) {
         val cfg = Configuration.getInstance()
         cfg.userAgentValue = "Argos-Android/2.1.0"
+        cfg.tileFileSystemCacheMaxBytes = 25L * 1024L * 1024L
+        cfg.tileFileSystemCacheTrimBytes = 15L * 1024L * 1024L
+        cfg.cacheMapTileCount = 12
+        cfg.tileDownloadThreads = 2
         val baseDir = File(context.cacheDir, "osmdroid")
         val tileDir = File(baseDir, "tiles")
         baseDir.mkdirs()
@@ -207,34 +241,15 @@ fun WifiOsmMapView(
         true
     }
 
-    val mapView = remember {
-        MapView(context).apply {
-            setTileSource(CARTO_DARK_MATTER)
-            setMultiTouchControls(true)
-            isTilesScaledToDpi = true
-            controller.setZoom(17.0)
-            val startPoint = when {
-                userLat != null && userLon != null -> GeoPoint(userLat, userLon)
-                geoPoints.isNotEmpty() -> GeoPoint(geoPoints.first().latitude!!, geoPoints.first().longitude!!)
-                else -> GeoPoint(-23.5505, -46.6333)
-            }
-            controller.setCenter(startPoint)
-        }
-    }
-
     val routePolyline = remember {
         Polyline().apply {
             outlinePaint.color = ArgosColors.AccentCyan.copy(alpha = 0.85f).toArgb()
-            outlinePaint.strokeWidth = 7f
+            outlinePaint.strokeWidth = 6.5f
         }
     }
 
     val pointsOverlay = remember {
         WifiPointsOverlay(
-            points = geoPoints,
-            userLat = userLat,
-            userLon = userLon,
-            selectedBssid = selectedBssid,
             onSelect = { pt ->
                 followUser = false
                 onSelectPoint(pt)
@@ -242,11 +257,38 @@ fun WifiOsmMapView(
         )
     }
 
-    remember(mapView) {
-        mapView.overlays.clear()
-        mapView.overlays.add(routePolyline)
-        mapView.overlays.add(pointsOverlay)
-        true
+    val mapView = remember {
+        MapView(context).apply {
+            setTileSource(CARTO_DARK_MATTER)
+            setMultiTouchControls(true)
+            zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+            isTilesScaledToDpi = false // Reduz uso de RAM/GPU mantendo tiles nítidos e leves
+            minZoomLevel = 4.0
+            maxZoomLevel = 18.0
+            controller.setZoom(16.5)
+
+            // Evita conflito de gesto de arrastar mapa com o scroll da LazyColumn
+            setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+                false
+            }
+
+            val startPoint = when {
+                userLat != null && userLon != null -> GeoPoint(userLat, userLon)
+                geoPoints.isNotEmpty() -> GeoPoint(geoPoints.first().latitude!!, geoPoints.first().longitude!!)
+                else -> GeoPoint(-23.5505, -46.6333)
+            }
+            controller.setCenter(startPoint)
+            overlays.add(routePolyline)
+            overlays.add(pointsOverlay)
+        }
     }
 
     DisposableEffect(lifecycleOwner, mapView) {
@@ -267,7 +309,7 @@ fun WifiOsmMapView(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(320.dp)
+            .height(310.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(ArgosColors.BgInput)
             .border(1.dp, ArgosColors.BorderSubtle, RoundedCornerShape(14.dp))
@@ -276,23 +318,40 @@ fun WifiOsmMapView(
             modifier = Modifier.fillMaxSize(),
             factory = { mapView },
             update = { map ->
-                if (routeTrack.size >= 2) {
-                    routePolyline.setPoints(routeTrack.map { GeoPoint(it.latitude, it.longitude) })
-                } else {
-                    routePolyline.setPoints(emptyList())
+                var dirty = false
+
+                if (syncState.routeCount != routeTrack.size) {
+                    syncState.routeCount = routeTrack.size
+                    if (routeTrack.size >= 2) {
+                        routePolyline.setPoints(routeTrack.takeLast(300).map { GeoPoint(it.latitude, it.longitude) })
+                    } else {
+                        routePolyline.setPoints(emptyList())
+                    }
+                    dirty = true
                 }
 
-                pointsOverlay.updateData(
-                    points = geoPoints,
-                    userLat = userLat,
-                    userLon = userLon,
-                    selectedBssid = selectedBssid
-                )
+                if (syncState.pointsRef !== geoPoints ||
+                    syncState.selectedBssid != selectedBssid ||
+                    syncState.lastUserLat != userLat ||
+                    syncState.lastUserLon != userLon
+                ) {
+                    syncState.pointsRef = geoPoints
+                    syncState.selectedBssid = selectedBssid
+                    syncState.lastUserLat = userLat
+                    syncState.lastUserLon = userLon
+
+                    pointsOverlay.updateData(
+                        points = geoPoints,
+                        userLat = userLat,
+                        userLon = userLon,
+                        selectedBssid = selectedBssid
+                    )
+                    dirty = true
+                }
 
                 if (userLat != null && userLon != null) {
-                    val userGeo = GeoPoint(userLat, userLon)
                     if (!hasCenteredOnce || followUser) {
-                        map.controller.animateTo(userGeo)
+                        map.controller.setCenter(GeoPoint(userLat, userLon))
                         hasCenteredOnce = true
                     }
                 } else if (!hasCenteredOnce && geoPoints.isNotEmpty()) {
@@ -300,7 +359,11 @@ fun WifiOsmMapView(
                     hasCenteredOnce = true
                 }
 
-                map.invalidate()
+                if (dirty) map.invalidate()
+            },
+            onRelease = { map ->
+                map.onPause()
+                map.onDetach()
             }
         )
 
@@ -326,7 +389,7 @@ fun WifiOsmMapView(
                 }
                 if (target != null) {
                     mapView.controller.animateTo(target)
-                    mapView.controller.setZoom(17.5)
+                    mapView.controller.setZoom(17.0)
                 }
             },
             containerColor = if (followUser) ArgosColors.AccentCyan else ArgosColors.BgElevated,
