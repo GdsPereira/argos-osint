@@ -95,12 +95,18 @@ import com.argos.netlite.ui.components.WifiPolarRadarCanvas
 import com.argos.netlite.ui.theme.ArgosColors
 import com.argos.netlite.ui.theme.MonoFont
 import com.argos.netlite.viewmodel.ArgosViewModel
+import com.argos.netlite.viewmodel.DiagnosticsSubTab
+import com.argos.netlite.viewmodel.HostReconSubTab
+import com.argos.netlite.viewmodel.LanUtilsSubTab
 import com.argos.netlite.viewmodel.ToolTab
 import java.util.Locale
 
 @Composable
 fun ToolsScreen(viewModel: ArgosViewModel) {
     val activeTool by viewModel.activeToolTab.collectAsState()
+    val hostReconSub by viewModel.activeHostReconSubTab.collectAsState()
+    val diagnosticsSub by viewModel.activeDiagnosticsSubTab.collectAsState()
+    val lanUtilsSub by viewModel.activeLanUtilsSubTab.collectAsState()
 
     Column(
         modifier = Modifier
@@ -136,18 +142,52 @@ fun ToolsScreen(viewModel: ArgosViewModel) {
         HorizontalDivider(color = ArgosColors.BorderSubtle)
 
         when (activeTool) {
-            ToolTab.OMNI_HUNTER -> OmniHunterPanel(viewModel)
-            ToolTab.FORENSICS -> ForensicsArtifactPanel(viewModel)
-            ToolTab.PORTS -> PortScannerPanel(viewModel)
-            ToolTab.PING -> PingPanel(viewModel)
-            ToolTab.TRACEROUTE -> TraceroutePanel(viewModel)
             ToolTab.WIFI -> WifiAnalyzerPanel(viewModel)
-            ToolTab.SPEED -> SpeedTestPanel(viewModel)
-            ToolTab.IP_RECON -> IpIntelPanel(viewModel)
-            ToolTab.DNS -> DnsPanel(viewModel)
-            ToolTab.HTTP_TLS -> HttpTlsPanel(viewModel)
-            ToolTab.WOL -> WakeOnLanPanel(viewModel)
-            ToolTab.CIDR_MAC -> CidrMacPanel(viewModel)
+            ToolTab.HOST_RECON -> {
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    ArgosSegmentedControl(
+                        items = HostReconSubTab.entries,
+                        selected = hostReconSub,
+                        labelOf = { it.label },
+                        onSelect = viewModel::selectHostReconSubTab
+                    )
+                }
+                when (hostReconSub) {
+                    HostReconSubTab.PORTS -> PortScannerPanel(viewModel)
+                    HostReconSubTab.IP_RECON -> IpIntelPanel(viewModel)
+                    HostReconSubTab.DNS -> DnsPanel(viewModel)
+                    HostReconSubTab.HTTP_TLS -> HttpTlsPanel(viewModel)
+                }
+            }
+            ToolTab.DIAGNOSTICS -> {
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    ArgosSegmentedControl(
+                        items = DiagnosticsSubTab.entries,
+                        selected = diagnosticsSub,
+                        labelOf = { it.label },
+                        onSelect = viewModel::selectDiagnosticsSubTab
+                    )
+                }
+                when (diagnosticsSub) {
+                    DiagnosticsSubTab.PING -> PingPanel(viewModel)
+                    DiagnosticsSubTab.TRACEROUTE -> TraceroutePanel(viewModel)
+                    DiagnosticsSubTab.SPEED -> SpeedTestPanel(viewModel)
+                }
+            }
+            ToolTab.LAN_UTILS -> {
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    ArgosSegmentedControl(
+                        items = LanUtilsSubTab.entries,
+                        selected = lanUtilsSub,
+                        labelOf = { it.label },
+                        onSelect = viewModel::selectLanUtilsSubTab
+                    )
+                }
+                when (lanUtilsSub) {
+                    LanUtilsSubTab.WOL -> WakeOnLanPanel(viewModel)
+                    LanUtilsSubTab.CIDR_MAC -> CidrMacPanel(viewModel)
+                }
+            }
         }
     }
 }
@@ -1647,277 +1687,5 @@ fun ArgosInputField(
             unfocusedLabelColor = ArgosColors.TextSecondary
         )
     )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun OmniHunterPanel(viewModel: ArgosViewModel) {
-    val query by viewModel.omniQuery.collectAsState()
-    val state by viewModel.omniState.collectAsState()
-
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
-                border = BorderStroke(1.dp, ArgosColors.AccentCyan.copy(alpha = 0.4f)),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(text = "Omni-Hunter 360° (Servidor Argos OCI)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text(
-                        text = "Investigue E-mail, Telefone, CNPJ, CPF, Domínio, IP, @username, CVE, Hash ou Carteira Cripto com persistência automática no PostgreSQL.",
-                        color = ArgosColors.TextSecondary,
-                        fontSize = 12.sp
-                    )
-                    ArgosInputField(
-                        value = query,
-                        onValueChange = viewModel::onOmniQueryChange,
-                        label = "Entidade ou Alvo OSINT",
-                        placeholder = "ex: usuario@dominio.com, @perfil, 1.1.1.1, CVE-2024-..."
-                    )
-                    Button(
-                        onClick = { viewModel.runOmniHunter() },
-                        enabled = !state.isRunning,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ArgosColors.AccentCyan, contentColor = Color(0xFF04101B))
-                    ) {
-                        if (state.isRunning) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF04101B))
-                        } else {
-                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (state.isRunning) state.statusLabel else "Disparar Omni-Hunter",
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        state.error?.let { err ->
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
-                    border = BorderStroke(1.dp, ArgosColors.AccentRose.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(
-                        text = err,
-                        color = ArgosColors.AccentRose,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(14.dp)
-                    )
-                }
-            }
-        }
-
-        if (state.summaryLines.isNotEmpty()) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
-                    border = BorderStroke(1.dp, ArgosColors.AccentEmerald.copy(alpha = 0.45f)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(text = "Dossiê Consolidado: ${state.query}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            SmallBadge(state.entityType.uppercase(), ArgosColors.AccentCyan)
-                        }
-
-                        state.caseId?.let { cid ->
-                            Text(
-                                text = "Caso Salvo no PostgreSQL: ${cid.take(12)}... • Grafo: ${state.graphNodesCount} nós / ${state.graphEdgesCount} arestas",
-                                color = ArgosColors.AccentEmerald,
-                                fontSize = 11.sp,
-                                fontFamily = MonoFont
-                            )
-                        }
-
-                        HorizontalDivider(color = ArgosColors.BorderSubtle)
-
-                        state.summaryLines.forEach { line ->
-                            Text(text = line, color = ArgosColors.TextPrimary, fontSize = 12.sp, fontFamily = MonoFont)
-                        }
-
-                        if (state.rawDossierJson != null) {
-                            Spacer(Modifier.height(4.dp))
-                            Button(
-                                onClick = { viewModel.requestOmniAiDossier() },
-                                enabled = !state.isGeneratingAi,
-                                colors = ButtonDefaults.buttonColors(containerColor = ArgosColors.AccentIndigo, contentColor = Color.White),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                if (state.isGeneratingAi) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                                } else {
-                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (state.isGeneratingAi) "Gerando Avaliação de IA..." else "Gerar Dossiê de Inteligência IA",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        state.aiBriefing?.let { briefing ->
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
-                    border = BorderStroke(1.dp, ArgosColors.AccentIndigo.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(text = "Briefing Analítico de IA (OPSEC & Threat Intel)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            state.aiRiskLevel?.let { SmallBadge(it, ArgosColors.AccentAmber) }
-                        }
-                        HorizontalDivider(color = ArgosColors.BorderSubtle)
-                        Text(text = briefing, color = ArgosColors.TextPrimary, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ForensicsArtifactPanel(viewModel: ArgosViewModel) {
-    val state by viewModel.forensicsState.collectAsState()
-    val filePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.handleSharedFileUri(uri)
-        }
-    }
-
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
-                border = BorderStroke(1.dp, ArgosColors.AccentIndigo.copy(alpha = 0.45f)),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(text = "Forense de Arquivos & Share-to-Argos", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text(
-                        text = "Analise fotos (EXIF/GPS/dHash), PDFs, DOCX/XLSX, cabeçalhos de e-mail (.eml), APKs ou logs. Você também pode tocar em 'Compartilhar → Argos' direto do WhatsApp, Galeria ou Chrome.",
-                        color = ArgosColors.TextSecondary,
-                        fontSize = 12.sp
-                    )
-                    Button(
-                        onClick = { filePicker.launch("*/*") },
-                        enabled = !state.isRunning,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ArgosColors.AccentCyan, contentColor = Color(0xFF04101B))
-                    ) {
-                        if (state.isRunning) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF04101B))
-                        } else {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (state.isRunning) "Analisando ${state.filename}..." else "Selecionar Arquivo para Perícia Forense",
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        state.error?.let { err ->
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
-                    border = BorderStroke(1.dp, ArgosColors.AccentRose.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(
-                        text = err,
-                        color = ArgosColors.AccentRose,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(14.dp)
-                    )
-                }
-            }
-        }
-
-        if (state.sha256.isNotBlank()) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
-                    border = BorderStroke(1.dp, ArgosColors.AccentEmerald.copy(alpha = 0.45f)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(text = state.filename, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                            SmallBadge("RISCO ${state.riskScore}/100", if (state.riskScore >= 50) ArgosColors.AccentRose else ArgosColors.AccentEmerald)
-                        }
-                        KeyVal("Categoria", state.fileCategory)
-                        Text(text = "SHA-256: ${state.sha256}", color = ArgosColors.AccentCyan, fontSize = 11.sp, fontFamily = MonoFont)
-                        state.caseId?.let { cid ->
-                            Text(text = "Caso Forense Salvo: $cid", color = ArgosColors.AccentEmerald, fontSize = 11.sp, fontFamily = MonoFont)
-                        }
-
-                        state.exifGpsSummary?.let { exif ->
-                            HorizontalDivider(color = ArgosColors.BorderSubtle)
-                            Text(text = "Metadados EXIF / Geointeligência", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = ArgosColors.AccentAmber)
-                            Text(text = exif, color = ArgosColors.TextPrimary, fontSize = 12.sp, fontFamily = MonoFont)
-                        }
-
-                        if (state.findings.isNotEmpty()) {
-                            HorizontalDivider(color = ArgosColors.BorderSubtle)
-                            Text(text = "Achados Forenses & Threat Intel", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                            state.findings.forEach { f ->
-                                Text(text = "• $f", color = ArgosColors.TextPrimary, fontSize = 12.sp)
-                            }
-                        }
-
-                        if (state.iocsSummary.isNotEmpty()) {
-                            HorizontalDivider(color = ArgosColors.BorderSubtle)
-                            Text(text = "IOCs Extraídos", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                            state.iocsSummary.forEach { ioc ->
-                                Text(text = "• $ioc", color = ArgosColors.TextSecondary, fontSize = 11.sp, fontFamily = MonoFont)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 

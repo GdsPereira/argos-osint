@@ -630,7 +630,7 @@ enum class QuickOsintTool(val label: String, val placeholder: String) {
     DORK("Dorks", "domínio.com.br ou @alvo"),
     WAYBACK("Wayback", "https://exemplo.com.br"),
     BULK_IOC("Extrair IOCs", "Cole logs, e-mails, IPs ou hashes..."),
-    BYOK_KEYS("Chaves API", "Gerenciar chaves BYOK do servidor")
+    FILE_FORENSICS("Forense", "Selecione foto, PDF, APK, .eml ou log para perícia")
 }
 
 data class QuickOsintResult(

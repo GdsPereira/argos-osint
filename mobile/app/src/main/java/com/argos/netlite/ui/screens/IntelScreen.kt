@@ -2,6 +2,8 @@ package com.argos.netlite.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
@@ -1816,7 +1819,7 @@ private fun MultiSearchPanel(viewModel: ArgosViewModel) {
 }
 
 // ==========================================
-// OSINT Lab Panel (Ferramentas Rápidas & BYOK)
+// OSINT Lab Panel (Ferramentas Rápidas & Forense)
 // ==========================================
 
 @Composable
@@ -1825,9 +1828,14 @@ private fun OsintLabPanel(viewModel: ArgosViewModel) {
     val labInput by viewModel.labInput.collectAsState()
     val labResult by viewModel.labResult.collectAsState()
     val isRunning by viewModel.isRunningLab.collectAsState()
-    val serverKeys by viewModel.serverKeys.collectAsState()
-    val isLoadingKeys by viewModel.isLoadingServerKeys.collectAsState()
-    var keyDraftMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val forensicsState by viewModel.forensicsState.collectAsState()
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.handleSharedFileUri(uri)
+        }
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -1845,7 +1853,7 @@ private fun OsintLabPanel(viewModel: ArgosViewModel) {
             }
         }
 
-        if (selectedTool != QuickOsintTool.BYOK_KEYS) {
+        if (selectedTool != QuickOsintTool.FILE_FORENSICS) {
             item {
                 ArgosGlassCard(borderColor = ArgosColors.AccentCyan.copy(alpha = 0.55f)) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1915,69 +1923,69 @@ private fun OsintLabPanel(viewModel: ArgosViewModel) {
             }
         } else {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Vault BYOK do Servidor Argos", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    IconButton(onClick = viewModel::loadServerKeys) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar chaves", tint = ArgosColors.AccentCyan)
+                ArgosGlassCard(borderColor = ArgosColors.AccentIndigo.copy(alpha = 0.55f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(text = "Forense de Arquivos & Share-to-Argos", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(
+                            text = "Analise fotos (EXIF/GPS/dHash), PDFs, DOCX/XLSX, cabeçalhos .eml, APKs ou logs. Você também pode usar 'Compartilhar → Argos' direto do WhatsApp, Galeria ou Chrome.",
+                            color = ArgosColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                        ArgosGradientButton(
+                            text = if (forensicsState.isRunning) "Analisando ${forensicsState.filename}..." else "Selecionar Arquivo para Perícia",
+                            icon = Icons.Rounded.UploadFile,
+                            enabled = !forensicsState.isRunning,
+                            onClick = { filePicker.launch("*/*") }
+                        )
                     }
                 }
             }
 
-            if (isLoadingKeys) {
+            forensicsState.error?.let { err ->
                 item {
-                    Box(modifier = Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = ArgosColors.AccentCyan)
+                    ArgosGlassCard(borderColor = ArgosColors.AccentRose.copy(alpha = 0.6f)) {
+                        Text(text = err, color = ArgosColors.AccentRose, fontSize = 12.sp)
                     }
                 }
-            } else {
-                items(serverKeys, key = { it.keyName }) { keyItem ->
-                    val draft = keyDraftMap[keyItem.keyName] ?: ""
-                    ArgosGlassCard(borderColor = if (keyItem.configured) ArgosColors.AccentEmerald.copy(alpha = 0.6f) else ArgosColors.BorderSubtle) {
+            }
+
+            if (forensicsState.sha256.isNotBlank()) {
+                item {
+                    ArgosGlassCard(borderColor = ArgosColors.AccentEmerald.copy(alpha = 0.55f)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(keyItem.keyName, fontWeight = FontWeight.Bold, fontFamily = MonoFont, fontSize = 12.sp)
+                                Text(text = forensicsState.filename, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
                                 IntelBadge(
-                                    text = if (keyItem.configured) "ATIVA (${keyItem.maskedValue})" else "NÃO CONFIG.",
-                                    color = if (keyItem.configured) ArgosColors.AccentEmerald else ArgosColors.TextMuted
+                                    "RISCO ${forensicsState.riskScore}/100",
+                                    if (forensicsState.riskScore >= 50) ArgosColors.AccentRose else ArgosColors.AccentEmerald
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = draft,
-                                    onValueChange = { v -> keyDraftMap = keyDraftMap + (keyItem.keyName to v) },
-                                    placeholder = { Text("Nova chave ou vazio para limpar", fontSize = 11.sp) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = ArgosColors.AccentCyan,
-                                        unfocusedBorderColor = ArgosColors.BorderDefault,
-                                        focusedContainerColor = ArgosColors.BgInput,
-                                        unfocusedContainerColor = ArgosColors.BgInput,
-                                        focusedTextColor = ArgosColors.TextPrimary,
-                                        unfocusedTextColor = ArgosColors.TextPrimary
-                                    )
-                                )
-                                Button(
-                                    onClick = {
-                                        viewModel.saveServerKey(keyItem.keyName, draft)
-                                        keyDraftMap = keyDraftMap - keyItem.keyName
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = ArgosColors.AccentCyan,
-                                        contentColor = Color(0xFF04101B)
-                                    )
-                                ) {
-                                    Text("Salvar", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(text = "Categoria: ${forensicsState.fileCategory}", color = ArgosColors.TextSecondary, fontSize = 12.sp)
+                            Text(text = "SHA-256: ${forensicsState.sha256}", color = ArgosColors.AccentCyan, fontSize = 11.sp, fontFamily = MonoFont)
+                            forensicsState.caseId?.let { cid ->
+                                Text(text = "Caso Forense Salvo: $cid", color = ArgosColors.AccentEmerald, fontSize = 11.sp, fontFamily = MonoFont)
+                            }
+                            forensicsState.exifGpsSummary?.let { exif ->
+                                HorizontalDivider(color = ArgosColors.BorderSubtle)
+                                Text(text = "Metadados EXIF / Geointeligência", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = ArgosColors.AccentAmber)
+                                Text(text = exif, color = ArgosColors.TextPrimary, fontSize = 12.sp, fontFamily = MonoFont)
+                            }
+                            if (forensicsState.findings.isNotEmpty()) {
+                                HorizontalDivider(color = ArgosColors.BorderSubtle)
+                                Text(text = "Achados Forenses & Threat Intel", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                forensicsState.findings.forEach { f ->
+                                    Text(text = "• $f", color = ArgosColors.TextPrimary, fontSize = 12.sp)
+                                }
+                            }
+                            if (forensicsState.iocsSummary.isNotEmpty()) {
+                                HorizontalDivider(color = ArgosColors.BorderSubtle)
+                                Text(text = "IOCs Extraídos", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                forensicsState.iocsSummary.forEach { ioc ->
+                                    Text(text = "• $ioc", color = ArgosColors.TextSecondary, fontSize = 11.sp, fontFamily = MonoFont)
                                 }
                             }
                         }

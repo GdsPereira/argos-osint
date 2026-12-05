@@ -22,7 +22,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
@@ -34,6 +36,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -56,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.argos.netlite.BuildConfig
 import com.argos.netlite.model.PortScanPreset
+import com.argos.netlite.ui.components.ArgosStatusPill
 import com.argos.netlite.ui.theme.ArgosColors
 import com.argos.netlite.ui.theme.MonoFont
 import com.argos.netlite.viewmodel.ArgosViewModel
@@ -69,6 +73,8 @@ fun SettingsScreen(
     val wifi by viewModel.wifiInfo.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val backendStatus by viewModel.backendStatus.collectAsState()
+    val serverKeys by viewModel.serverKeys.collectAsState()
+    val isLoadingKeys by viewModel.isLoadingServerKeys.collectAsState()
     val context = LocalContext.current
 
     var serverUrlInput by remember(settings.serverUrl) { mutableStateOf(settings.serverUrl) }
@@ -199,6 +205,65 @@ fun SettingsScreen(
                                     text = backendStatus.error ?: "Erro de conexão",
                                     color = ArgosColors.AccentRose,
                                     fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1B. Status das Chaves OSINT no Servidor (BYOK / .env)
+        item {
+            val activeKeysCount = serverKeys.count { it.configured }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ArgosColors.BgCard),
+                border = BorderStroke(1.dp, ArgosColors.BorderSubtle),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.Key, contentDescription = null, tint = ArgosColors.AccentEmerald, modifier = Modifier.size(18.dp))
+                            Column {
+                                Text(text = "Chaves OSINT no Servidor (.env)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(
+                                    text = if (serverKeys.isNotEmpty()) "$activeKeysCount/${serverKeys.size} integrações ativas" else "Toque para consultar status",
+                                    color = ArgosColors.TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        IconButton(onClick = viewModel::loadServerKeys, enabled = !isLoadingKeys) {
+                            if (isLoadingKeys) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = ArgosColors.AccentCyan)
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar chaves", tint = ArgosColors.AccentCyan)
+                            }
+                        }
+                    }
+
+                    if (serverKeys.isNotEmpty()) {
+                        HorizontalDivider(color = ArgosColors.BorderSubtle)
+                        serverKeys.forEach { keyItem ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = keyItem.keyName,
+                                    color = ArgosColors.TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontFamily = MonoFont
+                                )
+                                ArgosStatusPill(
+                                    text = if (keyItem.configured) "ATIVA (${keyItem.maskedValue})" else "INATIVA",
+                                    color = if (keyItem.configured) ArgosColors.AccentEmerald else ArgosColors.TextMuted
                                 )
                             }
                         }

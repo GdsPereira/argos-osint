@@ -1524,12 +1524,12 @@ object ArgosBackendClient {
                     )
                 }
 
-                QuickOsintTool.BYOK_KEYS -> {
+                QuickOsintTool.FILE_FORENSICS -> {
                     QuickOsintResult(
                         tool = tool,
-                        target = "Vault",
-                        title = "Chaves BYOK do Servidor",
-                        summaryLines = listOf("Use o painel de chaves abaixo para consultar ou atualizar tokens.")
+                        target = "Forense",
+                        title = "Perícia Forense de Arquivos",
+                        summaryLines = listOf("Selecione um arquivo no seletor acima ou use Compartilhar -> Argos.")
                     )
                 }
             }

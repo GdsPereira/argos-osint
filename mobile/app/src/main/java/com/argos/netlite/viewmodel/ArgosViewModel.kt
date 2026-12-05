@@ -82,18 +82,28 @@ enum class IntelSubTab(val label: String) {
 }
 
 enum class ToolTab(val label: String) {
-    OMNI_HUNTER("Omni-Hunter"),
-    FORENSICS("Forense"),
+    WIFI("Wi-Fi Geo"),
+    HOST_RECON("Recon Host"),
+    DIAGNOSTICS("Diagnóstico"),
+    LAN_UTILS("Utilidades")
+}
+
+enum class HostReconSubTab(val label: String) {
     PORTS("Portas"),
-    PING("Ping"),
-    TRACEROUTE("Traceroute"),
-    WIFI("Wi-Fi"),
-    SPEED("Speed"),
     IP_RECON("IP Recon"),
     DNS("DNS"),
-    HTTP_TLS("HTTP/TLS"),
-    WOL("WoL"),
-    CIDR_MAC("CIDR/MAC")
+    HTTP_TLS("HTTP/TLS")
+}
+
+enum class DiagnosticsSubTab(val label: String) {
+    PING("Ping"),
+    TRACEROUTE("Traceroute"),
+    SPEED("Speed")
+}
+
+enum class LanUtilsSubTab(val label: String) {
+    WOL("Wake-on-LAN"),
+    CIDR_MAC("CIDR / MAC")
 }
 
 enum class HostFilter(val label: String) {
@@ -114,8 +124,17 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeTab = MutableStateFlow(MainTab.NETWORK)
     val activeTab: StateFlow<MainTab> = _activeTab.asStateFlow()
 
-    private val _activeToolTab = MutableStateFlow(ToolTab.PORTS)
+    private val _activeToolTab = MutableStateFlow(ToolTab.WIFI)
     val activeToolTab: StateFlow<ToolTab> = _activeToolTab.asStateFlow()
+
+    private val _activeHostReconSubTab = MutableStateFlow(HostReconSubTab.PORTS)
+    val activeHostReconSubTab: StateFlow<HostReconSubTab> = _activeHostReconSubTab.asStateFlow()
+
+    private val _activeDiagnosticsSubTab = MutableStateFlow(DiagnosticsSubTab.PING)
+    val activeDiagnosticsSubTab: StateFlow<DiagnosticsSubTab> = _activeDiagnosticsSubTab.asStateFlow()
+
+    private val _activeLanUtilsSubTab = MutableStateFlow(LanUtilsSubTab.WOL)
+    val activeLanUtilsSubTab: StateFlow<LanUtilsSubTab> = _activeLanUtilsSubTab.asStateFlow()
 
     private val _settings = MutableStateFlow(historyStore.loadSettings())
     val settings: StateFlow<ScanSettings> = _settings.asStateFlow()
@@ -364,9 +383,12 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
                 IntelSubTab.CASES -> if (_cases.value.isEmpty() && !_isLoadingCases.value) loadCases()
                 IntelSubTab.INSTAGRAM -> if (_instagramReports.value.isEmpty() && !_isLoadingInstagramReports.value) loadInstagramReports()
                 IntelSubTab.MULTI -> if (_multiSearchRuns.value.isEmpty() && !_isLoadingMultiRuns.value) loadMultiSearchRuns()
-                IntelSubTab.LAB -> if (_serverKeys.value.isEmpty() && !_isLoadingServerKeys.value) loadServerKeys()
                 else -> {}
             }
+        } else if (tab == MainTab.TOOLS && _activeToolTab.value == ToolTab.WIFI && _wifiAnalyzerState.value.accessPoints.isEmpty()) {
+            scanWifiAnalyzer()
+        } else if (tab == MainTab.SETTINGS && _serverKeys.value.isEmpty() && !_isLoadingServerKeys.value) {
+            loadServerKeys()
         }
     }
 
@@ -376,7 +398,6 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
             IntelSubTab.CASES -> if (_cases.value.isEmpty() && !_isLoadingCases.value) loadCases()
             IntelSubTab.INSTAGRAM -> if (_instagramReports.value.isEmpty() && !_isLoadingInstagramReports.value) loadInstagramReports()
             IntelSubTab.MULTI -> if (_multiSearchRuns.value.isEmpty() && !_isLoadingMultiRuns.value) loadMultiSearchRuns()
-            IntelSubTab.LAB -> if (_serverKeys.value.isEmpty() && !_isLoadingServerKeys.value) loadServerKeys()
             else -> {}
         }
     }
@@ -386,6 +407,18 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
         if (tool == ToolTab.WIFI && _wifiAnalyzerState.value.accessPoints.isEmpty()) {
             scanWifiAnalyzer()
         }
+    }
+
+    fun selectHostReconSubTab(subTab: HostReconSubTab) {
+        _activeHostReconSubTab.value = subTab
+    }
+
+    fun selectDiagnosticsSubTab(subTab: DiagnosticsSubTab) {
+        _activeDiagnosticsSubTab.value = subTab
+    }
+
+    fun selectLanUtilsSubTab(subTab: LanUtilsSubTab) {
+        _activeLanUtilsSubTab.value = subTab
     }
 
     fun setHostFilter(filter: HostFilter) {
@@ -764,7 +797,8 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
         _selectedHost.value = null
         _portTarget.value = ip
         _activeTab.value = MainTab.TOOLS
-        _activeToolTab.value = ToolTab.PORTS
+        _activeToolTab.value = ToolTab.HOST_RECON
+        _activeHostReconSubTab.value = HostReconSubTab.PORTS
         if (_portScanProgress.value.isScanning) portScanJob?.cancel()
         _portScanProgress.value = PortScanProgress(isScanning = false)
         togglePortScan()
@@ -774,7 +808,8 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
         _selectedHost.value = null
         _pingTarget.value = ip
         _activeTab.value = MainTab.TOOLS
-        _activeToolTab.value = ToolTab.PING
+        _activeToolTab.value = ToolTab.DIAGNOSTICS
+        _activeDiagnosticsSubTab.value = DiagnosticsSubTab.PING
         if (_isPinging.value) pingJob?.cancel()
         _isPinging.value = false
         togglePing()
@@ -784,7 +819,8 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
         _selectedHost.value = null
         _tracerouteTarget.value = target
         _activeTab.value = MainTab.TOOLS
-        _activeToolTab.value = ToolTab.TRACEROUTE
+        _activeToolTab.value = ToolTab.DIAGNOSTICS
+        _activeDiagnosticsSubTab.value = DiagnosticsSubTab.TRACEROUTE
         if (_tracerouteProgress.value.isRunning) tracerouteJob?.cancel()
         _tracerouteProgress.value = TracerouteProgress(isRunning = false)
         toggleTraceroute()
@@ -794,7 +830,8 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
         _selectedHost.value = null
         _ipIntelTarget.value = ipOrDomain
         _activeTab.value = MainTab.TOOLS
-        _activeToolTab.value = ToolTab.IP_RECON
+        _activeToolTab.value = ToolTab.HOST_RECON
+        _activeHostReconSubTab.value = HostReconSubTab.IP_RECON
         runIpIntel()
     }
 
@@ -804,7 +841,8 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
         val url = if (443 in openPorts) "https://$target" else "http://$target"
         _httpTarget.value = url
         _activeTab.value = MainTab.TOOLS
-        _activeToolTab.value = ToolTab.HTTP_TLS
+        _activeToolTab.value = ToolTab.HOST_RECON
+        _activeHostReconSubTab.value = HostReconSubTab.HTTP_TLS
         runHttpAudit()
     }
 
@@ -812,14 +850,16 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
         _selectedHost.value = null
         _wolMac.value = mac
         _activeTab.value = MainTab.TOOLS
-        _activeToolTab.value = ToolTab.WOL
+        _activeToolTab.value = ToolTab.LAN_UTILS
+        _activeLanUtilsSubTab.value = LanUtilsSubTab.WOL
     }
 
     fun openMacLookupFor(mac: String) {
         _selectedHost.value = null
         onMacInputChange(mac)
         _activeTab.value = MainTab.TOOLS
-        _activeToolTab.value = ToolTab.CIDR_MAC
+        _activeToolTab.value = ToolTab.LAN_UTILS
+        _activeLanUtilsSubTab.value = LanUtilsSubTab.CIDR_MAC
     }
 
     // --- Histórico e Ajustes ---
@@ -1209,8 +1249,9 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Fase 2: Share-to-Forensics (Android ACTION_SEND e Seletor de Arquivo) ---
     fun handleSharedFileUri(uri: Uri) {
-        _activeTab.value = MainTab.TOOLS
-        _activeToolTab.value = ToolTab.FORENSICS
+        _activeTab.value = MainTab.INTEL
+        _activeIntelSubTab.value = IntelSubTab.LAB
+        _selectedLabTool.value = QuickOsintTool.FILE_FORENSICS
         viewModelScope.launch {
             val app = getApplication<Application>()
             val filename = resolveFileName(app, uri) ?: "artefato_compartilhado.bin"
@@ -1240,8 +1281,8 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
     fun handleSharedTextForOmni(sharedText: String) {
         val clean = sharedText.trim()
         if (clean.isBlank()) return
-        _activeTab.value = MainTab.TOOLS
-        _activeToolTab.value = ToolTab.OMNI_HUNTER
+        _activeTab.value = MainTab.INTEL
+        _activeIntelSubTab.value = IntelSubTab.OMNI
         runOmniHunter(clean)
     }
 
@@ -1420,9 +1461,6 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
     fun selectLabTool(tool: QuickOsintTool) {
         _selectedLabTool.value = tool
         _labResult.value = null
-        if (tool == QuickOsintTool.BYOK_KEYS && _serverKeys.value.isEmpty()) {
-            loadServerKeys()
-        }
     }
 
     fun onLabInputChange(value: String) {
@@ -1432,10 +1470,7 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
     fun runLabTool() {
         val tool = _selectedLabTool.value
         val input = _labInput.value.trim()
-        if (tool == QuickOsintTool.BYOK_KEYS) {
-            loadServerKeys()
-            return
-        }
+        if (tool == QuickOsintTool.FILE_FORENSICS) return
         if (input.isBlank() || _isRunningLab.value) return
         viewModelScope.launch {
             _isRunningLab.value = true
