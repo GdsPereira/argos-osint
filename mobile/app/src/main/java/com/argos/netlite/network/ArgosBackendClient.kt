@@ -1664,6 +1664,9 @@ object ArgosBackendClient {
                             put("vendor", pt.vendor ?: "")
                             put("latitude", pt.latitude ?: JSONObject.NULL)
                             put("longitude", pt.longitude ?: JSONObject.NULL)
+                            put("audit_badge", pt.auditBadge ?: JSONObject.NULL)
+                            put("audit_risk_score", pt.auditRiskScore ?: JSONObject.NULL)
+                            put("audit_summary", pt.auditSummary ?: JSONObject.NULL)
                         })
                     }
                 })

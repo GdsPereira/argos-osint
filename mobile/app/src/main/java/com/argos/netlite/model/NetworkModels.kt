@@ -224,7 +224,11 @@ data class WifiAnalyzerState(
     val locationAccuracyMeters: Float? = null,
     val evilTwinSsids: Set<String> = emptySet(),
     val mappedPoints: List<GeoWifiPoint> = emptyList(),
-    val isContinuousMapping: Boolean = false
+    val routeTrack: List<GeoRoutePoint> = emptyList(),
+    val isContinuousMapping: Boolean = false,
+    val isAuditingOpenWifi: Boolean = false,
+    val auditingBssid: String? = null,
+    val lastOpenAudit: OpenWifiAuditResult? = null
 )
 
 data class SpeedTestState(
@@ -654,6 +658,33 @@ data class ServerApiKeyStatus(
 // Wi-Fi Geolocalizado (Wardriving / Geo-Map)
 // ==========================================
 
+data class GeoRoutePoint(
+    val latitude: Double,
+    val longitude: Double,
+    val timestampMs: Long
+)
+
+data class OpenWifiAuditResult(
+    val ssid: String,
+    val bssid: String,
+    val testedAtMs: Long,
+    val connectedSuccessfully: Boolean,
+    val hasCaptivePortal: Boolean,
+    val captivePortalUrl: String? = null,
+    val hasInternetAccess: Boolean = false,
+    val dnsHijackSuspected: Boolean = false,
+    val dnsDetails: String = "",
+    val tlsMitmSuspected: Boolean = false,
+    val tlsDetails: String = "",
+    val gatewayIp: String? = null,
+    val gatewayOpenPorts: List<Int> = emptyList(),
+    val clientIsolationWeak: Boolean = false,
+    val riskScore: Int = 0,
+    val verdictBadge: String = "N/A",
+    val findings: List<String> = emptyList(),
+    val error: String? = null
+)
+
 data class GeoWifiPoint(
     val bssid: String,
     val ssid: String,
@@ -669,5 +700,8 @@ data class GeoWifiPoint(
     val firstSeenMs: Long,
     val lastSeenMs: Long,
     val seenCount: Int,
-    val isEvilTwinSuspect: Boolean
+    val isEvilTwinSuspect: Boolean,
+    val auditBadge: String? = null,
+    val auditRiskScore: Int? = null,
+    val auditSummary: String? = null
 )

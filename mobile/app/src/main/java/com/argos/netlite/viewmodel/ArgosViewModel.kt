@@ -1,7 +1,13 @@
 package com.argos.netlite.viewmodel
 
+import android.annotation.SuppressLint
 import android.app.Application
+import android.content.Context
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.Uri
+import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -47,6 +53,7 @@ import com.argos.netlite.network.HttpTlsAuditEngine
 import com.argos.netlite.network.IpIntelEngine
 import com.argos.netlite.network.LanDiscoveryEngine
 import com.argos.netlite.network.NetworkInfoProvider
+import com.argos.netlite.network.OpenWifiAuditEngine
 import com.argos.netlite.network.PingEngine
 import com.argos.netlite.network.PortScannerEngine
 import com.argos.netlite.network.SentinelScanWorker
@@ -367,13 +374,23 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
     private var tracerouteJob: Job? = null
     private var speedTestJob: Job? = null
     private var wifiContinuousJob: Job? = null
+    private var activeLocationListener: LocationListener? = null
 
     init {
         refreshNetworkInfo(fetchPublicIp = _settings.value.autoFetchPublicIp)
         val cachedGeo = wifiGeoStore.loadPoints()
-        if (cachedGeo.isNotEmpty()) {
-            _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(mappedPoints = cachedGeo)
+        val cachedRoute = wifiGeoStore.loadRouteTrack()
+        if (cachedGeo.isNotEmpty() || cachedRoute.isNotEmpty()) {
+            _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(
+                mappedPoints = cachedGeo,
+                routeTrack = cachedRoute
+            )
         }
+    }
+
+    override fun onCleared() {
+        stopLiveLocationUpdates()
+        super.onCleared()
     }
 
     fun selectTab(tab: MainTab) {
@@ -652,31 +669,83 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
             hasPermission = hasPerm,
             currentBssid = _wifiInfo.value.bssid
         )
+        val effectiveLat = scanned.currentLatitude ?: prev.currentLatitude
+        val effectiveLon = scanned.currentLongitude ?: prev.currentLongitude
+        val effectiveAcc = scanned.locationAccuracyMeters ?: prev.locationAccuracyMeters
+
+        val updatedRoute = if (effectiveLat != null && effectiveLon != null) {
+            wifiGeoStore.appendRoutePoint(effectiveLat, effectiveLon)
+        } else {
+            wifiGeoStore.loadRouteTrack()
+        }
+
         val updatedPoints = if (scanned.hasPermission && scanned.accessPoints.isNotEmpty()) {
             wifiGeoStore.mergeScan(
                 aps = scanned.accessPoints,
-                lat = scanned.currentLatitude,
-                lon = scanned.currentLongitude,
-                accuracy = scanned.locationAccuracyMeters,
+                lat = effectiveLat,
+                lon = effectiveLon,
+                accuracy = effectiveAcc,
                 evilTwinSsids = scanned.evilTwinSsids
             )
         } else {
             wifiGeoStore.loadPoints()
         }
+        val latestState = _wifiAnalyzerState.value
         _wifiAnalyzerState.value = scanned.copy(
+            currentLatitude = effectiveLat,
+            currentLongitude = effectiveLon,
+            locationAccuracyMeters = effectiveAcc,
             mappedPoints = updatedPoints,
-            isContinuousMapping = _wifiAnalyzerState.value.isContinuousMapping
+            routeTrack = updatedRoute,
+            isContinuousMapping = latestState.isContinuousMapping,
+            isAuditingOpenWifi = latestState.isAuditingOpenWifi,
+            auditingBssid = latestState.auditingBssid,
+            lastOpenAudit = latestState.lastOpenAudit
         )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startLiveLocationUpdates() {
+        if (!networkProvider.hasWifiLocationPermissions() || activeLocationListener != null) return
+        val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                val updatedRoute = wifiGeoStore.appendRoutePoint(location.latitude, location.longitude)
+                _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(
+                    currentLatitude = location.latitude,
+                    currentLongitude = location.longitude,
+                    locationAccuracyMeters = location.accuracy,
+                    routeTrack = updatedRoute
+                )
+            }
+        }
+        activeLocationListener = listener
+        listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).forEach { provider ->
+            runCatching {
+                if (lm.isProviderEnabled(provider)) {
+                    lm.requestLocationUpdates(provider, 3_000L, 4f, listener, Looper.getMainLooper())
+                }
+            }
+        }
+    }
+
+    private fun stopLiveLocationUpdates() {
+        val listener = activeLocationListener ?: return
+        activeLocationListener = null
+        val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        runCatching { lm.removeUpdates(listener) }
     }
 
     fun toggleContinuousWifiMapping() {
         if (_wifiAnalyzerState.value.isContinuousMapping) {
             wifiContinuousJob?.cancel()
             wifiContinuousJob = null
+            stopLiveLocationUpdates()
             _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(isContinuousMapping = false)
             return
         }
         _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(isContinuousMapping = true)
+        startLiveLocationUpdates()
         wifiContinuousJob = viewModelScope.launch {
             while (isActive) {
                 runSingleWifiScan()
@@ -685,14 +754,46 @@ class ArgosViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun auditOpenWifiNetwork(ssid: String, bssid: String) {
+        if (_wifiAnalyzerState.value.isAuditingOpenWifi) return
+        viewModelScope.launch {
+            _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(
+                isAuditingOpenWifi = true,
+                auditingBssid = bssid
+            )
+            val result = OpenWifiAuditEngine.auditOpenNetwork(
+                context = getApplication(),
+                ssid = ssid,
+                bssid = bssid,
+                currentConnectedBssid = _wifiInfo.value.bssid
+            )
+            val updatedPoints = wifiGeoStore.saveAuditResult(result)
+            _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(
+                isAuditingOpenWifi = false,
+                auditingBssid = null,
+                lastOpenAudit = result,
+                mappedPoints = updatedPoints
+            )
+        }
+    }
+
     fun clearWifiGeoMap() {
         wifiGeoStore.clear()
-        _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(mappedPoints = emptyList())
+        _wifiAnalyzerState.value = _wifiAnalyzerState.value.copy(
+            mappedPoints = emptyList(),
+            routeTrack = emptyList(),
+            lastOpenAudit = null
+        )
     }
 
     fun exportWifiGeoJson(): String {
-        val pts = _wifiAnalyzerState.value.mappedPoints
-        return wifiGeoStore.exportGeoJson(pts)
+        val st = _wifiAnalyzerState.value
+        return wifiGeoStore.exportGeoJson(st.mappedPoints, st.routeTrack)
+    }
+
+    fun exportWifiKml(): String {
+        val st = _wifiAnalyzerState.value
+        return wifiGeoStore.exportKml(st.mappedPoints, st.routeTrack)
     }
 
     fun syncWifiMapToArgos() {

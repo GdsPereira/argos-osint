@@ -4,6 +4,7 @@ import com.argos.netlite.model.RiskLevel
 import com.argos.netlite.model.WifiAccessPoint
 import com.argos.netlite.network.IpIntelEngine
 import com.argos.netlite.network.LanDiscoveryEngine
+import com.argos.netlite.network.OpenWifiAuditEngine
 import com.argos.netlite.network.TracerouteEngine
 import com.argos.netlite.network.WifiAnalyzerEngine
 import org.junit.Assert.assertEquals
@@ -142,5 +143,36 @@ class AdvancedToolsTest {
         val nearM = WifiAnalyzerEngine.estimateDistanceMeters(-40, 2437)
         val farM = WifiAnalyzerEngine.estimateDistanceMeters(-85, 2437)
         assertTrue(farM > nearM)
+    }
+
+    @Test
+    fun `OpenWifiAuditEngine evaluates MITM, DNS hijack and captive portal risks`() {
+        assertTrue(OpenWifiAuditEngine.isPrivateOrBogusIpv4("192.168.1.1"))
+        assertTrue(OpenWifiAuditEngine.isPrivateOrBogusIpv4("172.16.0.5"))
+        assertFalse(OpenWifiAuditEngine.isPrivateOrBogusIpv4("1.1.1.1"))
+
+        val (mitmScore, mitmBadge, mitmFindings) = OpenWifiAuditEngine.evaluateAuditRisk(
+            hasCaptivePortal = false,
+            hasInternet = true,
+            dnsHijack = true,
+            tlsMitm = true,
+            gatewayOpenPorts = listOf(23, 80),
+            clientIsolationWeak = true
+        )
+        assertEquals(100, mitmScore)
+        assertEquals("MITM / TLS", mitmBadge)
+        assertTrue(mitmFindings.any { it.contains("MITM") })
+
+        val (captiveScore, captiveBadge, _) = OpenWifiAuditEngine.evaluateAuditRisk(
+            hasCaptivePortal = true,
+            hasInternet = false,
+            dnsHijack = false,
+            tlsMitm = false,
+            gatewayOpenPorts = emptyList(),
+            clientIsolationWeak = false,
+            captiveUrl = "http://portal.local/login"
+        )
+        assertEquals(25, captiveScore)
+        assertEquals("PORTAL CATIVO", captiveBadge)
     }
 }

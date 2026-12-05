@@ -91,6 +91,7 @@ import com.argos.netlite.ui.components.ArgosGlassCard
 import com.argos.netlite.ui.components.ArgosGradientButton
 import com.argos.netlite.ui.components.ArgosSegmentedControl
 import com.argos.netlite.ui.components.WifiGeoMapCanvas
+import com.argos.netlite.ui.components.WifiOsmMapView
 import com.argos.netlite.ui.components.WifiPolarRadarCanvas
 import com.argos.netlite.ui.theme.ArgosColors
 import com.argos.netlite.ui.theme.MonoFont
@@ -737,8 +738,9 @@ private fun WifiAnalyzerPanel(viewModel: ArgosViewModel) {
             }
 
             item {
-                WifiGeoMapCanvas(
+                WifiOsmMapView(
                     points = filteredPoints,
+                    routeTrack = state.routeTrack,
                     userLat = state.currentLatitude,
                     userLon = state.currentLongitude,
                     selectedBssid = selectedBssid,
@@ -828,15 +830,114 @@ private fun WifiAnalyzerPanel(viewModel: ArgosViewModel) {
                                 fontFamily = MonoFont
                             )
                         }
+                        pt.auditBadge?.let { badge ->
+                            HorizontalDivider(color = ArgosColors.BorderSubtle)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Auditoria Aberta:", color = ArgosColors.TextSecondary, fontSize = 11.sp)
+                                SmallBadge(
+                                    "$badge (${pt.auditRiskScore ?: 0}/100)",
+                                    if ((pt.auditRiskScore ?: 0) >= 60) ArgosColors.AccentRose else ArgosColors.AccentAmber
+                                )
+                            }
+                            pt.auditSummary?.let { sum ->
+                                Text(sum, color = ArgosColors.TextPrimary, fontSize = 11.sp)
+                            }
+                        }
+                        if (pt.isOpen) {
+                            val auditingThis = state.isAuditingOpenWifi && state.auditingBssid.equals(pt.bssid, ignoreCase = true)
+                            Button(
+                                onClick = { viewModel.auditOpenWifiNetwork(pt.ssid, pt.bssid) },
+                                enabled = !state.isAuditingOpenWifi,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(42.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ArgosColors.AccentRose,
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                if (auditingThis) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Auditando Rede Aberta...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                } else {
+                                    Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Auditar Segurança da Rede Aberta", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Ações GeoJSON & Sync para o Servidor Argos
+        // Relatório da Última Auditoria em Rede Aberta
+        state.lastOpenAudit?.let { audit ->
+            item {
+                ArgosGlassCard(
+                    borderColor = when {
+                        audit.error != null -> ArgosColors.AccentAmber.copy(alpha = 0.6f)
+                        audit.riskScore >= 60 -> ArgosColors.AccentRose.copy(alpha = 0.7f)
+                        else -> ArgosColors.AccentEmerald.copy(alpha = 0.6f)
+                    }
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Auditoria: ${audit.ssid}",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            SmallBadge(
+                                text = "${audit.verdictBadge} • ${audit.riskScore}/100",
+                                color = if (audit.riskScore >= 60) ArgosColors.AccentRose else ArgosColors.AccentAmber
+                            )
+                        }
+                        if (audit.error != null) {
+                            Text(audit.error, color = ArgosColors.AccentAmber, fontSize = 12.sp)
+                        } else {
+                            KeyVal("Portal Cativo", if (audit.hasCaptivePortal) "Sim" else "Não")
+                            KeyVal("Saída Internet", if (audit.hasInternetAccess) "Direta" else "Restrita")
+                            KeyVal("DNS", if (audit.dnsHijackSuspected) "SUSPEITO" else "OK")
+                            KeyVal("TLS / MITM", if (audit.tlsMitmSuspected) "ALERTA" else "Íntegro")
+                            audit.gatewayIp?.let { gw ->
+                                val portsStr = if (audit.gatewayOpenPorts.isEmpty()) "nenhuma" else audit.gatewayOpenPorts.joinToString(",")
+                                KeyVal("Gateway $gw", "Portas: $portsStr")
+                            }
+                            KeyVal("Isolamento Clientes", if (audit.clientIsolationWeak) "FRACO" else "OK / Sem peers")
+                            if (audit.dnsDetails.isNotBlank()) {
+                                Text(audit.dnsDetails, color = ArgosColors.TextMuted, fontSize = 10.sp, fontFamily = MonoFont)
+                            }
+                            if (audit.tlsDetails.isNotBlank()) {
+                                Text(audit.tlsDetails, color = ArgosColors.TextMuted, fontSize = 10.sp, fontFamily = MonoFont)
+                            }
+                            if (audit.findings.isNotEmpty()) {
+                                HorizontalDivider(color = ArgosColors.BorderSubtle)
+                                audit.findings.forEach { f ->
+                                    Text("• $f", color = ArgosColors.TextPrimary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Ações GeoJSON, KML & Sync para o Servidor Argos
         if (state.mappedPoints.isNotEmpty()) {
             item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
                         onClick = {
                             val geoJson = viewModel.exportWifiGeoJson()
@@ -848,26 +949,45 @@ private fun WifiAnalyzerPanel(viewModel: ArgosViewModel) {
                             context.startActivity(Intent.createChooser(sendIntent, "Exportar Mapa Wi-Fi GeoJSON"))
                         },
                         border = BorderStroke(1.dp, ArgosColors.BorderDefault),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = ArgosColors.AccentCyan)
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(14.dp), tint = ArgosColors.AccentCyan)
                         Spacer(Modifier.width(4.dp))
-                        Text("GeoJSON", fontSize = 12.sp)
+                        Text("GeoJSON", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val kml = viewModel.exportWifiKml()
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/vnd.google-earth.kml+xml"
+                                putExtra(Intent.EXTRA_SUBJECT, "Argos Wi-Fi KML (${state.mappedPoints.size} APs)")
+                                putExtra(Intent.EXTRA_TEXT, kml)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "Exportar Mapa Wi-Fi KML"))
+                        },
+                        border = BorderStroke(1.dp, ArgosColors.BorderDefault),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(0.8f)
+                    ) {
+                        Text("KML", fontSize = 11.sp, color = ArgosColors.AccentCyan)
                     }
                     OutlinedButton(
                         onClick = viewModel::syncWifiMapToArgos,
                         border = BorderStroke(1.dp, ArgosColors.AccentEmerald.copy(alpha = 0.6f)),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp), tint = ArgosColors.AccentEmerald)
+                        Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(14.dp), tint = ArgosColors.AccentEmerald)
                         Spacer(Modifier.width(4.dp))
-                        Text("Salvar Argos", fontSize = 12.sp, color = ArgosColors.AccentEmerald)
+                        Text("Argos", fontSize = 11.sp, color = ArgosColors.AccentEmerald)
                     }
                     OutlinedButton(
                         onClick = {
                             selectedBssid = null
                             viewModel.clearWifiGeoMap()
                         },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         border = BorderStroke(1.dp, ArgosColors.AccentRose.copy(alpha = 0.5f))
                     ) {
                         Icon(Icons.Rounded.Delete, contentDescription = "Limpar mapa", modifier = Modifier.size(16.dp), tint = ArgosColors.AccentRose)
@@ -942,6 +1062,25 @@ private fun WifiAnalyzerPanel(viewModel: ArgosViewModel) {
                             fontSize = 11.sp,
                             fontFamily = MonoFont
                         )
+                        if (ap.isOpen) {
+                            val auditingThis = state.isAuditingOpenWifi && state.auditingBssid.equals(ap.bssid, ignoreCase = true)
+                            OutlinedButton(
+                                onClick = { viewModel.auditOpenWifiNetwork(ap.ssid, ap.bssid) },
+                                enabled = !state.isAuditingOpenWifi,
+                                border = BorderStroke(1.dp, ArgosColors.AccentRose.copy(alpha = 0.7f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(top = 4.dp)
+                            ) {
+                                Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(14.dp), tint = ArgosColors.AccentRose)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (auditingThis) "Auditando..." else "Testar Rede Aberta",
+                                    fontSize = 11.sp,
+                                    color = ArgosColors.AccentRose,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                 }
             }
