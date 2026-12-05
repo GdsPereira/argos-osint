@@ -6,72 +6,65 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Outer Radar Target Ring -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,25 A29,29 0 1,1 53.99,25 Z"
-        android:strokeColor="#3038BDF8"
-        android:strokeWidth="1.2" />
-
-    <!-- Inner Radar Ring -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,32 A22,22 0 1,1 53.99,32 Z"
-        android:strokeColor="#486366F1"
-        android:strokeWidth="1.1" />
-
-    <!-- Cardinal Crosshair Ticks (within 21..87 adaptive safe zone) -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,21 L54,27 M54,81 L54,87 M21,54 L27,54 M81,54 L87,54"
-        android:strokeColor="#FF38BDF8"
-        android:strokeLineCap="round"
-        android:strokeWidth="2.4" />
-
-    <!-- Argos Panoptes All-Seeing Eye Outer Contour -->
-    <path
-        android:fillColor="#D90B1120"
-        android:pathData="M24,54 C34,37 74,37 84,54 C74,71 34,71 24,54 Z"
-        android:strokeLineJoin="round"
-        android:strokeWidth="4">
-        <aapt:attr name="android:strokeColor">
+    <!-- Left architectural leg of geometric 'A' (platinum-white metallic gradient) -->
+    <path android:pathData="M50.5,25 L55.8,25 L37.2,80 L28.2,80 L47.2,27.5 C47.9,25.9 49.1,25 50.5,25 Z">
+        <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="84"
-                android:endY="71"
-                android:startX="24"
-                android:startY="37"
+                android:endX="36"
+                android:endY="80"
+                android:startX="52"
+                android:startY="25"
                 android:type="linear">
-                <item android:color="#FF38BDF8" android:offset="0.0" />
-                <item android:color="#FF6366F1" android:offset="0.5" />
-                <item android:color="#FFA855F7" android:offset="1.0" />
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFE2E8F0" android:offset="0.6" />
+                <item android:color="#FF94A3B8" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Iris -->
-    <path
-        android:fillColor="#FF070D1D"
-        android:pathData="M54,42.5 A11.5,11.5 0 1,1 53.99,42.5 Z"
-        android:strokeColor="#FF38BDF8"
-        android:strokeWidth="2.8" />
+    <!-- Right architectural leg with sharp tactical diagonal cut -->
+    <path android:pathData="M57.5,25 L79.8,80 L70.6,80 L61.5,56.5 L54.2,37.8 L57.5,25 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="76"
+                android:endY="80"
+                android:startX="56"
+                android:startY="25"
+                android:type="linear">
+                <item android:color="#FFF8FAFC" android:offset="0.0" />
+                <item android:color="#FFCBD5E1" android:offset="0.65" />
+                <item android:color="#FF94A3B8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
 
-    <!-- Glowing Pupil -->
-    <path android:pathData="M54,48.2 A5.8,5.8 0 1,1 53.99,48.2 Z">
+    <!-- Outer soft emerald halo around the center beacon -->
+    <path android:pathData="M54,48 A12,12 0 1,1 53.99,48 Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
-                android:centerY="54"
-                android:gradientRadius="5.8"
+                android:centerY="60"
+                android:gradientRadius="12"
                 android:type="radial">
-                <item android:color="#FFFFFFFF" android:offset="0.0" />
-                <item android:color="#FF38BDF8" android:offset="0.45" />
-                <item android:color="#FF6366F1" android:offset="1.0" />
+                <item android:color="#7710B981" android:offset="0.0" />
+                <item android:color="#2210B981" android:offset="0.55" />
+                <item android:color="#0010B981" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Specular Glint -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M56.8,49.4 A1.8,1.8 0 1,1 56.79,49.4 Z" />
+    <!-- Crisp Sentinel Emerald radar beacon node in center of 'A' -->
+    <path android:pathData="M54,54.2 A5.8,5.8 0 1,1 53.99,54.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="53"
+                android:centerY="58.5"
+                android:gradientRadius="6.2"
+                android:type="radial">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FF34D399" android:offset="0.4" />
+                <item android:color="#FF10B981" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

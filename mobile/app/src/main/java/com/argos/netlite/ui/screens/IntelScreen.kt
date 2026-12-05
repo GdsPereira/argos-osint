@@ -123,11 +123,11 @@ fun IntelScreen(viewModel: ArgosViewModel) {
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(
-                            if (isSelected) ArgosColors.BgElevated else Color(0xFF0A1120)
+                            if (isSelected) ArgosColors.BgElevated else ArgosColors.BgSurface
                         )
                         .border(
                             width = 1.dp,
-                            color = if (isSelected) ArgosColors.AccentCyan.copy(alpha = 0.6f) else ArgosColors.BorderSubtle,
+                            color = if (isSelected) ArgosColors.AccentEmerald.copy(alpha = 0.55f) else ArgosColors.BorderSubtle,
                             shape = RoundedCornerShape(10.dp)
                         )
                         .clickable { viewModel.selectIntelSubTab(subTab) }
@@ -1518,16 +1518,16 @@ private fun IgOptionChip(label: String, selected: Boolean, onClick: () -> Unit) 
         onClick = onClick,
         label = { Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false) },
         colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = ArgosColors.IgPink.copy(alpha = 0.2f),
-            selectedLabelColor = Color.White,
-            containerColor = Color(0xFF0A1120),
+            selectedContainerColor = ArgosColors.AccentEmerald.copy(alpha = 0.16f),
+            selectedLabelColor = ArgosColors.AccentEmerald,
+            containerColor = ArgosColors.BgSurface,
             labelColor = ArgosColors.TextSecondary
         ),
         border = FilterChipDefaults.filterChipBorder(
             enabled = true,
             selected = selected,
             borderColor = ArgosColors.BorderSubtle,
-            selectedBorderColor = ArgosColors.IgPink.copy(alpha = 0.65f)
+            selectedBorderColor = ArgosColors.AccentEmerald.copy(alpha = 0.55f)
         )
     )
 }

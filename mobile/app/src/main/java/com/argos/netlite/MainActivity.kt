@@ -141,13 +141,7 @@ fun ArgosApp(vm: ArgosViewModel = viewModel()) {
     Scaffold(
         containerColor = ArgosColors.BgCanvas,
         topBar = {
-            Column(
-                modifier = Modifier.background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0xFF0E172A), ArgosColors.BgSurface)
-                    )
-                )
-            ) {
+            Column(modifier = Modifier.background(ArgosColors.BgCanvas)) {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = Color.Transparent,
@@ -158,7 +152,7 @@ fun ArgosApp(vm: ArgosViewModel = viewModel()) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            ArgosEyeLogo(modifier = Modifier.size(34.dp))
+                            ArgosEyeLogo(modifier = Modifier.size(32.dp))
                             Column {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -166,29 +160,32 @@ fun ArgosApp(vm: ArgosViewModel = viewModel()) {
                                 ) {
                                     Text(
                                         text = "ARGOS",
-                                        fontWeight = FontWeight.ExtraBold,
+                                        fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp,
-                                        letterSpacing = 1.4.sp
+                                        letterSpacing = 2.0.sp
                                     )
                                     Surface(
-                                        color = ArgosColors.AccentCyan.copy(alpha = 0.14f),
-                                        shape = RoundedCornerShape(6.dp),
-                                        border = BorderStroke(1.dp, ArgosColors.AccentCyan.copy(alpha = 0.35f))
+                                        color = ArgosColors.BgElevated,
+                                        shape = RoundedCornerShape(5.dp),
+                                        border = BorderStroke(1.dp, ArgosColors.BorderSubtle)
                                     ) {
                                         Text(
-                                            text = "v2.1",
-                                            color = ArgosColors.AccentCyan,
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            text = "SENTINEL",
+                                            color = ArgosColors.AccentEmerald,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                             fontFamily = MonoFont,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            letterSpacing = 0.8.sp,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                         )
                                     }
                                 }
                                 Text(
-                                    text = "Tactical Recon & Threat Intel",
+                                    text = if (wifi.isWifi && wifi.ssid.isNotBlank()) wifi.ssid else "Recon & Threat Intelligence",
                                     color = ArgosColors.TextMuted,
-                                    fontSize = 10.sp
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -209,70 +206,58 @@ fun ArgosApp(vm: ArgosViewModel = viewModel()) {
             }
         },
         bottomBar = {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, ArgosColors.BgCanvas.copy(alpha = 0.96f))
-                        )
-                    )
+                    .background(ArgosColors.BgSurface)
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                Surface(
-                    color = Color(0xFF0D1628),
-                    shape = RoundedCornerShape(22.dp),
-                    border = BorderStroke(1.dp, Color(0xFF243452)),
-                    shadowElevation = 12.dp,
-                    modifier = Modifier.fillMaxWidth()
+                HorizontalDivider(color = ArgosColors.BorderSubtle)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        MainTab.entries.forEach { tab ->
-                            val selected = activeTab == tab
-                            val icon: ImageVector = when (tab) {
-                                MainTab.NETWORK -> Icons.Rounded.Radar
-                                MainTab.INTEL -> Icons.Rounded.Psychology
-                                MainTab.TOOLS -> Icons.Rounded.Build
-                                MainTab.HISTORY -> Icons.Rounded.History
-                                MainTab.SETTINGS -> Icons.Rounded.Settings
-                            }
-                            val itemShape = RoundedCornerShape(16.dp)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(itemShape)
-                                    .then(
-                                        if (selected) Modifier.background(ArgosBrushes.BrandAccent)
-                                        else Modifier.background(Color.Transparent)
-                                    )
-                                    .clickable { vm.selectTab(tab) }
-                                    .padding(vertical = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = tab.label,
-                                    tint = if (selected) Color.White else ArgosColors.TextMuted,
-                                    modifier = Modifier.size(20.dp)
+                    MainTab.entries.forEach { tab ->
+                        val selected = activeTab == tab
+                        val icon: ImageVector = when (tab) {
+                            MainTab.NETWORK -> Icons.Rounded.Radar
+                            MainTab.INTEL -> Icons.Rounded.Psychology
+                            MainTab.TOOLS -> Icons.Rounded.Build
+                            MainTab.HISTORY -> Icons.Rounded.History
+                            MainTab.SETTINGS -> Icons.Rounded.Settings
+                        }
+                        val itemShape = RoundedCornerShape(12.dp)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(itemShape)
+                                .then(
+                                    if (selected) Modifier.background(ArgosColors.AccentEmerald.copy(alpha = 0.12f))
+                                    else Modifier.background(Color.Transparent)
                                 )
-                                Text(
-                                    text = tab.label,
-                                    color = if (selected) Color.White else ArgosColors.TextMuted,
-                                    fontSize = 10.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                                .clickable { vm.selectTab(tab) }
+                                .padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = tab.label,
+                                tint = if (selected) ArgosColors.AccentEmerald else ArgosColors.TextMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = tab.label,
+                                color = if (selected) ArgosColors.AccentEmerald else ArgosColors.TextMuted,
+                                fontSize = 10.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -282,11 +267,7 @@ fun ArgosApp(vm: ArgosViewModel = viewModel()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0xFF0A1222), ArgosColors.BgCanvas, Color(0xFF04070E))
-                    )
-                )
+                .background(ArgosColors.BgCanvas)
                 .padding(innerPadding)
         ) {
             when (activeTab) {
