@@ -538,7 +538,14 @@ async def mobile_export_case(
         ai_assessment=ai_assessment if isinstance(ai_assessment, dict) else None,
         analyst_notes=analyst_notes,
     )
-    return Response(content=html_content, media_type="text/html; charset=utf-8")
+    return Response(
+        content=html_content,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:;",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 # ==========================================

@@ -859,11 +859,89 @@ def _analyze_structured_or_binary(data: bytes, filename: str, magic_mime: str) -
 
     if magic_mime == "application/gzip" or Path(filename or "").suffix.lower() in {".tar", ".tgz"}:
         meta["kind"] = "archive"
+        max_uncompressed = 250 * 1024 * 1024
+        max_ratio = 80.0
+        max_entries = 10_000
+        compressed_size = max(len(data), 1)
+        # Limite efetivo de leitura descomprimida: respeita tanto o teto absoluto (250 MB)
+        # quanto a razão máxima de 80x para arquivos compactados (>= 1 MB mínimo para arquivos pequenos legítimos)
+        max_stream_bytes = min(max_uncompressed, max(int(compressed_size * max_ratio), 1024 * 1024))
+
+        class _DecompressionBombError(Exception):
+            pass
+
+        class _BoundedReader(io.RawIOBase):
+            def __init__(self, inner: Any, limit: int) -> None:
+                self._inner = inner
+                self._limit = limit
+                self.bytes_read = 0
+
+            def readable(self) -> bool:
+                return True
+
+            def read(self, size: int = -1) -> bytes:
+                chunk = self._inner.read(size)
+                if chunk:
+                    self.bytes_read += len(chunk)
+                    if self.bytes_read > self._limit:
+                        raise _DecompressionBombError(
+                            f"Fluxo descomprimido excedeu o limite seguro ({self._limit} bytes)."
+                        )
+                return chunk
+
+            def readinto(self, b: bytearray | memoryview) -> int:
+                chunk = self.read(len(b))
+                n = len(chunk)
+                b[:n] = chunk
+                return n
+
         try:
-            with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
-                members = tf.getmembers()
-                meta["total_entries"] = len(members)
-                meta["entries_sample"] = [{"name": m.name, "size": m.size} for m in members[:40]]
+            raw_stream: Any = io.BytesIO(data)
+            is_gzip = data[:2] == b"\x1f\x8b" or magic_mime == "application/gzip"
+            if is_gzip:
+                import gzip
+
+                bounded = _BoundedReader(gzip.GzipFile(fileobj=raw_stream, mode="rb"), max_stream_bytes)
+                tar_mode = "r|"
+                tar_fileobj: Any = bounded
+            else:
+                bounded = _BoundedReader(raw_stream, max_uncompressed)
+                tar_mode = "r|"
+                tar_fileobj = bounded
+
+            total_entries = 0
+            total_uncompressed = 0
+            entries_sample: list[dict[str, Any]] = []
+            with tarfile.open(fileobj=tar_fileobj, mode=tar_mode) as tf:
+                while True:
+                    member = tf.next()
+                    if member is None:
+                        break
+                    total_entries += 1
+                    member_size = max(int(getattr(member, "size", 0) or 0), 0)
+                    total_uncompressed += member_size
+                    ratio = round(total_uncompressed / compressed_size, 2)
+                    if (
+                        total_entries > max_entries
+                        or total_uncompressed > max_uncompressed
+                        or (is_gzip and total_uncompressed > 1024 * 1024 and ratio > max_ratio)
+                    ):
+                        meta["total_entries"] = total_entries
+                        meta["total_uncompressed_bytes"] = total_uncompressed
+                        meta["compression_ratio"] = ratio
+                        warnings.append(
+                            f"ALERTA TAR/GZIP-BOMB: Expansão anormal ({ratio}x, {total_uncompressed} bytes, "
+                            f"{total_entries} entradas). Inspeção suspensa."
+                        )
+                        return meta, "", warnings
+                    if len(entries_sample) < 40:
+                        entries_sample.append({"name": member.name, "size": member_size})
+            meta["total_entries"] = total_entries
+            meta["total_uncompressed_bytes"] = total_uncompressed
+            meta["compression_ratio"] = round(total_uncompressed / compressed_size, 2)
+            meta["entries_sample"] = entries_sample
+        except _DecompressionBombError as exc:
+            warnings.append(f"ALERTA TAR/GZIP-BOMB: {exc} Inspeção suspensa.")
         except Exception:
             pass
         return meta, "", warnings

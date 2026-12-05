@@ -88,9 +88,10 @@ COMMON_OUI_VENDORS: dict[str, str] = {
 }
 
 
-def is_safe_url_strict(url: str, resolve_dns: bool = False) -> bool:
+def is_safe_url_strict(url: str, resolve_dns: bool = False, fail_closed_dns: bool = False) -> bool:
     """Validação SSRF (OWASP A10) bloqueando esquemas inválidos, IPs privados/reservados
-    e, opcionalmente, resolução DNS que aponte para redes internas/cloud metadata.
+    (incluindo representações alternativas hex/octal/dword/IPv4-mapped) e, opcionalmente,
+    resolução DNS que aponte para redes internas/cloud metadata.
     """
     try:
         parsed = urllib.parse.urlparse((url or "").strip())
@@ -106,6 +107,8 @@ def is_safe_url_strict(url: str, resolve_dns: bool = False) -> bool:
 
         def _is_forbidden_ip(ip_str: str) -> bool:
             ip = ipaddress.ip_address(ip_str)
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
             return bool(
                 ip.is_private
                 or ip.is_loopback
@@ -115,6 +118,7 @@ def is_safe_url_strict(url: str, resolve_dns: bool = False) -> bool:
                 or ip.is_unspecified
             )
 
+        # 1. Verifica IPv4/IPv6 padrão
         try:
             if _is_forbidden_ip(hostname):
                 return False
@@ -122,16 +126,32 @@ def is_safe_url_strict(url: str, resolve_dns: bool = False) -> bool:
         except ValueError:
             pass
 
+        # 2. Bloqueia representações alternativas de IPv4 (hex 0x7f.0.0.1, octal 0177.0.0.1,
+        #    dword 2130706433, shorthand 127.1) aceitas por socket.inet_aton / resolvers C
+        try:
+            packed = socket.inet_aton(hostname)
+            canonical = str(ipaddress.IPv4Address(packed))
+            if _is_forbidden_ip(canonical):
+                return False
+            # Mesmo se público, rejeita literais não-canônicos (hex/octal/dword) por defesa em profundidade
+            if hostname != canonical:
+                return False
+            return True
+        except OSError:
+            pass
+
         if resolve_dns:
             try:
                 infos = socket.getaddrinfo(hostname, None)
+                if not infos and fail_closed_dns:
+                    return False
                 for info in infos:
                     resolved_ip = info[4][0]
                     if _is_forbidden_ip(resolved_ip):
                         return False
             except Exception:
-                # Se o DNS não resolver (ex: ambiente offline/testes mockados), não bloqueia sintaxe válida
-                pass
+                if fail_closed_dns:
+                    return False
 
         return True
     except Exception:

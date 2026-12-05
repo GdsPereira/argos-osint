@@ -259,6 +259,8 @@ def render_html_dossier(
     sha = _esc(dossier.get("sha256_hash") or "N/A")
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     graph = dossier.get("entity_graph") or {}
+    total_nodes = _esc(graph.get("total_nodes", 0)) if isinstance(graph, dict) else "0"
+    total_edges = _esc(graph.get("total_edges", 0)) if isinstance(graph, dict) else "0"
     tlp = _esc(((ai_assessment or {}).get("assessment") or {}).get("tlp_classification") or "TLP:AMBER")
 
     # Converte seções simples do Markdown em blocos HTML seguros
@@ -333,7 +335,7 @@ def render_html_dossier(
       <div>
         <div class="eyebrow">Argos OSINT Suite • Dossiê Forense de Inteligência</div>
         <h1>{target}</h1>
-        <div style="font-size:13px;color:#94a3b8;">Entidade: {etype} • Grafo: {graph.get('total_nodes', 0)} nós / {graph.get('total_edges', 0)} vínculos</div>
+        <div style="font-size:13px;color:#94a3b8;">Entidade: {etype} • Grafo: {total_nodes} nós / {total_edges} vínculos</div>
       </div>
       <div class="tlp">{tlp}</div>
     </div>

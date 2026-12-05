@@ -26,7 +26,7 @@ backend_dir = str(Path(__file__).resolve().parent)
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 import hmac
 import anyio
 import httpx
@@ -35,6 +35,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from collectors.entity_intel import is_safe_url_strict
 from collectors.osint_collector import is_safe_url
 
 def _load_env_files() -> None:
@@ -193,6 +194,40 @@ _IMAGE_CACHE_MAX = 500
 _IMAGE_CACHE_TTL = 3600 * 6  # 6 horas de retenção
 
 
+_MAX_PROXY_REDIRECTS = 5
+_EXPORT_HTML_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:;",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+async def _safe_proxy_send(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: dict[str, str],
+    *,
+    stream: bool = False,
+) -> httpx.Response:
+    """Executa GET validando SSRF (com DNS) na URL inicial e em cada hop de redirect."""
+    current_url = url
+    for _ in range(_MAX_PROXY_REDIRECTS + 1):
+        if not is_safe_url_strict(current_url, resolve_dns=True, fail_closed_dns=True):
+            raise HTTPException(status_code=400, detail="URL inválida ou não permitida.")
+
+        req = client.build_request("GET", current_url, headers=headers)
+        resp = await client.send(req, stream=stream)
+        if resp.status_code in (301, 302, 303, 307, 308):
+            location = resp.headers.get("location")
+            await resp.aclose()
+            if not location:
+                raise HTTPException(status_code=502, detail="Redirect remoto sem cabeçalho Location.")
+            current_url = urljoin(current_url, location.strip())
+            continue
+        return resp
+
+    raise HTTPException(status_code=502, detail="Limite de redirecionamentos excedido no proxy.")
+
+
 @app.get("/api/proxy-image")
 async def proxy_image(url: str):
     """Proxy seguro de imagens para contornar restrições de CORS e Cross-Origin-Resource-Policy
@@ -202,7 +237,7 @@ async def proxy_image(url: str):
         raise HTTPException(status_code=400, detail="URL da imagem é obrigatória.")
 
     clean_url = url.strip()
-    if not is_safe_url(clean_url):
+    if not is_safe_url_strict(clean_url, resolve_dns=True, fail_closed_dns=True):
         raise HTTPException(status_code=400, detail="URL inválida ou não permitida.")
 
     # Verifica cache em memória
@@ -232,8 +267,8 @@ async def proxy_image(url: str):
     }
 
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-            resp = await client.get(clean_url, headers=headers)
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+            resp = await _safe_proxy_send(client, clean_url, headers=headers, stream=False)
             if resp.status_code != 200:
                 logger.warning(
                     f"Falha ao buscar imagem remota no proxy (status {resp.status_code}): {clean_url[:90]}..."
@@ -278,7 +313,7 @@ async def proxy_video(request: Request, url: str):
         raise HTTPException(status_code=400, detail="URL do vídeo é obrigatória.")
 
     clean_url = url.strip()
-    if not is_safe_url(clean_url):
+    if not is_safe_url_strict(clean_url, resolve_dns=True, fail_closed_dns=True):
         raise HTTPException(status_code=400, detail="URL inválida ou não permitida.")
 
     req_headers = {
@@ -295,10 +330,9 @@ async def proxy_video(request: Request, url: str):
     if range_header:
         req_headers["range"] = range_header
 
-    client = httpx.AsyncClient(timeout=30.0, follow_redirects=True)
+    client = httpx.AsyncClient(timeout=30.0, follow_redirects=False)
     try:
-        req = client.build_request("GET", clean_url, headers=req_headers)
-        resp = await client.send(req, stream=True)
+        resp = await _safe_proxy_send(client, clean_url, headers=req_headers, stream=True)
         if resp.status_code not in (200, 206):
             await resp.aclose()
             await client.aclose()
@@ -337,6 +371,7 @@ async def proxy_video(request: Request, url: str):
             headers=response_headers,
         )
     except HTTPException:
+        await client.aclose()
         raise
     except Exception as exc:
         await client.aclose()
@@ -1534,7 +1569,7 @@ async def argos_export_report(req: ReportExportRequest) -> Response:
         ai_assessment=req.ai_assessment,
         analyst_notes=req.analyst_notes,
     )
-    return Response(content=html_content, media_type="text/html; charset=utf-8")
+    return Response(content=html_content, media_type="text/html; charset=utf-8", headers=_EXPORT_HTML_HEADERS)
 
 
 @app.get("/api/argos/capabilities")
