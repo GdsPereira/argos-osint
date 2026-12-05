@@ -1524,6 +1524,76 @@ object ArgosBackendClient {
                     )
                 }
 
+                QuickOsintTool.GOOGLE_MAPS -> {
+                    val body = JSONObject().apply {
+                        put("query", clean)
+                        put("max_results", 8)
+                    }.toString()
+                    val obj = JSONObject(executeTextRequest(settings, "POST", "/api/argos/maps-intel", body, 70_000))
+                    val places = obj.optJSONArray("places") ?: JSONArray()
+                    val highlights = buildList {
+                        for (i in 0 until minOf(places.length(), 8)) {
+                            val p = places.optJSONObject(i) ?: continue
+                            val name = p.optString("name", "Local")
+                            val cat = p.optString("category", "")
+                            val phone = p.optString("phone", "")
+                            val addr = p.optString("address", "")
+                            val site = p.optString("website", "")
+                            add(
+                                listOfNotNull(
+                                    name,
+                                    cat.ifBlank { null },
+                                    phone.ifBlank { null },
+                                    addr.ifBlank { null },
+                                    site.ifBlank { null }
+                                ).joinToString(" • ")
+                            )
+                        }
+                    }
+                    QuickOsintResult(
+                        tool = tool,
+                        target = clean,
+                        title = "Google Maps Intel: ${places.length()} local(is)",
+                        riskLevel = "LOW",
+                        summaryLines = listOf(
+                            "Consulta: $clean",
+                            "Fonte: Apify Google Places (${places.length()} resultados)"
+                        ),
+                        highlights = highlights
+                    )
+                }
+
+                QuickOsintTool.FACEBOOK -> {
+                    val body = JSONObject().apply { put("target", clean) }.toString()
+                    val obj = JSONObject(executeTextRequest(settings, "POST", "/api/argos/facebook-intel", body, 65_000))
+                    val pages = obj.optJSONArray("pages") ?: JSONArray()
+                    val first = pages.optJSONObject(0)
+                    val summaryLines = if (first != null) {
+                        listOfNotNull(
+                            first.optString("category").takeIf { it.isNotBlank() }?.let { "Categoria: $it" },
+                            "Seguidores: ${first.optInt("followers", 0)} • Curtidas: ${first.optInt("likes", 0)}",
+                            first.optString("phone").takeIf { it.isNotBlank() }?.let { "Telefone: $it" },
+                            first.optString("email").takeIf { it.isNotBlank() }?.let { "E-mail: $it" },
+                            first.optString("website").takeIf { it.isNotBlank() }?.let { "Site: $it" },
+                            first.optString("address").takeIf { it.isNotBlank() }?.let { "Endereço: $it" }
+                        )
+                    } else {
+                        listOf("Nenhuma página pública encontrada para '$clean'.")
+                    }
+                    val highlights = buildList {
+                        first?.optString("intro")?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        first?.optString("page_url")?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                    QuickOsintResult(
+                        tool = tool,
+                        target = clean,
+                        title = first?.optString("title")?.ifBlank { null } ?: "Facebook Intel: $clean",
+                        riskLevel = "LOW",
+                        summaryLines = summaryLines,
+                        highlights = highlights
+                    )
+                }
+
                 QuickOsintTool.FILE_FORENSICS -> {
                     QuickOsintResult(
                         tool = tool,

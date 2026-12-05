@@ -1520,6 +1520,50 @@ async def argos_pwned_password(req: PwnedPasswordRequest) -> dict:
         raise HTTPException(status_code=400, detail=str(e))
 
 
+class MapsIntelRequest(BaseModel):
+    query: str = Field(..., min_length=2, max_length=200)
+    location: str = Field("", max_length=120)
+    max_results: int = Field(10, ge=1, le=20)
+
+
+class FacebookIntelRequest(BaseModel):
+    target: str = Field(..., min_length=2, max_length=250)
+
+
+@app.post("/api/argos/maps-intel")
+@app.post("/api/osint/maps-intel")
+async def argos_maps_intel(req: MapsIntelRequest) -> dict:
+    """Inteligência corporativa/geográfica via Google Maps (Apify compass/crawler-google-places)."""
+    from collectors.apify_hub import run_google_maps_intel
+
+    try:
+        return await run_google_maps_intel(
+            query=req.query,
+            location=req.location,
+            max_results=req.max_results,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as exc:
+        logger.error(f"Erro na consulta Google Maps Intel: {exc}", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Erro no conector Google Maps Apify: {exc}")
+
+
+@app.post("/api/argos/facebook-intel")
+@app.post("/api/osint/facebook-intel")
+async def argos_facebook_intel(req: FacebookIntelRequest) -> dict:
+    """Extração OSINT de páginas públicas do Facebook (Apify apify/facebook-pages-scraper)."""
+    from collectors.apify_hub import run_facebook_page_intel
+
+    try:
+        return await run_facebook_page_intel(query_or_url=req.target)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as exc:
+        logger.error(f"Erro na consulta Facebook Intel: {exc}", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Erro no conector Facebook Apify: {exc}")
+
+
 @app.get("/api/argos/keys")
 async def argos_get_byok_keys() -> dict:
     """Retorna o status mascarado de todas as chaves opcionais de APIs OSINT (BYOK Vault)."""

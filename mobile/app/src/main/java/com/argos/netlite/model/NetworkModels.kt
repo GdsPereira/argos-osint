@@ -631,6 +631,8 @@ enum class QuickOsintTool(val label: String, val placeholder: String) {
     BREACH("Breach", "email@alvo.com ou domínio"),
     PWNED_PASSWORD("Senha Vazada", "Senha ou hash SHA-1 para checar k-Anonymity"),
     CNPJ("CNPJ / QSA", "00.000.000/0001-91"),
+    GOOGLE_MAPS("Maps / Empresas", "Nome da empresa, loja ou endereço + cidade"),
+    FACEBOOK("Facebook", "@pagina ou https://facebook.com/pagina"),
     DORK("Dorks", "domínio.com.br ou @alvo"),
     WAYBACK("Wayback", "https://exemplo.com.br"),
     BULK_IOC("Extrair IOCs", "Cole logs, e-mails, IPs ou hashes..."),

@@ -238,9 +238,23 @@ class OsintCollector:
         max_results: int = 15,
         custom_dork: Optional[str] = None,
     ) -> list[dict[str, Any]]:
-        """Executa busca de Dorks via DDGS de forma assíncrona e resiliente."""
+        """Executa busca de Dorks usando Apify Google SERP (quando APIFY_TOKEN ativo) com fallback DDGS."""
         actual_query = (custom_dork.strip() if custom_dork and custom_dork.strip() else cls.build_dork(query, preset))
         logger.info(f"[Argos Dork] Pesquisa: preset='{preset}', query='{actual_query}'")
+
+        if (os.getenv("APIFY_TOKEN") or "").strip():
+            try:
+                from collectors.apify_hub import run_google_dork_apify
+
+                apify_results = await run_google_dork_apify(
+                    dork_query=actual_query,
+                    preset=preset,
+                    max_results=max_results,
+                )
+                if apify_results:
+                    return apify_results
+            except Exception as apify_err:
+                logger.warning(f"[Argos Dork] Fallback para DDGS após erro Apify: {apify_err}")
 
         def _sync_ddgs_call() -> list[dict[str, Any]]:
             try:
